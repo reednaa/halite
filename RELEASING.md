@@ -21,14 +21,14 @@ repeat the hardware tests locally for each release. Tag the reviewed commit on
 main with its exact manifest version. Pushing the tag alone does not publish the crate.
 
 ```sh
-git tag -a v0.1.0 -m "Halite 0.1.0"
-git push origin v0.1.0
+git tag -a v0.1.1 -m "Halite 0.1.1"
+git push origin v0.1.1
 ```
 
 In GitHub Releases, choose **Draft a new release**, select the tag and generate
 release notes. Leave the pre-release box unchecked. Click **Publish release**
 when ready. You can also create and publish the release in one step with
-`gh release create v0.1.0 --verify-tag --generate-notes`.
+`gh release create v0.1.1 --verify-tag --generate-notes`.
 
 Publishing makes the GitHub Release public immediately. The workflow skips
 drafts and pre-releases. For a stable release it checks the tag against
@@ -44,7 +44,7 @@ Only stable three-component versions are supported. The macOS binary is not
 Developer ID signed or notarized.
 
 After publication, download the archive and its checksum to the same directory
-and run `shasum -a 256 -c halite-0.1.0-aarch64-apple-darwin.tar.gz.sha256`
+and run `shasum -a 256 -c halite-0.1.1-aarch64-apple-darwin.tar.gz.sha256`
 using the released version number.
 
 If a job fails, rerun only failed jobs. Check crates.io before retrying a failed

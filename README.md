@@ -11,7 +11,7 @@ Halite runs locally on macOS. On Apple Silicon the default search runs ARM CPU w
 For a source build, use native arm64 Rust 1.96 or newer on Apple Silicon.
 Metal shaders compile at runtime. Foundry is optional.
 
-Once the first release is published, download the prebuilt Apple Silicon binary
+Download the prebuilt Apple Silicon binary
 from [GitHub Releases](https://github.com/reednaa/halite/releases) or install with Cargo.
 
 ```sh
@@ -22,7 +22,7 @@ Try `halite --help` or `halite --benchmark --backend both --seconds 30`.
 
 ## Use the Rust library
 
-After publication, run `cargo add halite --no-default-features` to skip the
+Run `cargo add halite --no-default-features` to skip the
 CLI dependencies. The CPU backend remains available without Metal.
 
 ```rust
