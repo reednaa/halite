@@ -35,7 +35,7 @@ fn advance(p: &mut Progress) -> Event {
     Event::Record
 }
 
-pub fn run(style: CurveStyle) -> Result<()> {
+pub fn run(style: CurveStyle, theme: Theme) -> Result<()> {
     let plan = Plan {
         job: Job {
             deployment: Deployment {
@@ -51,7 +51,7 @@ pub fn run(style: CurveStyle) -> Result<()> {
             ..Default::default()
         },
     };
-    let mut ui = Dashboard::enter(&plan, style, None)?
+    let mut ui = Dashboard::enter(&plan, style, theme, None)?
         .ok_or_else(|| anyhow::anyhow!("--mock requires an interactive terminal"))?;
     let mut p = Progress::default();
     // Start with populated charts, then replay the full session on each loop.

@@ -5,7 +5,7 @@ pub(super) mod mock;
 mod stats;
 
 use super::{
-    args::CurveStyle,
+    args::{CurveStyle, Theme},
     checkpoint::Plan,
     output::{device, elapsed, grouped, rank_line, rate, speed, thermal, threads},
 };
@@ -58,6 +58,7 @@ pub struct Dashboard {
     prev: Frame,
     size: (u16, u16),
     color: bool,
+    theme: Theme,
     last: Option<Instant>,
     view: View,
 }
@@ -85,11 +86,21 @@ struct View {
 }
 
 impl Dashboard {
-    pub fn open(plan: &Plan, miner: &Miner, curve_style: CurveStyle) -> Result<Option<Self>> {
-        Self::enter(plan, curve_style, Some(miner))
+    pub fn open(
+        plan: &Plan,
+        miner: &Miner,
+        curve_style: CurveStyle,
+        theme: Theme,
+    ) -> Result<Option<Self>> {
+        Self::enter(plan, curve_style, theme, Some(miner))
     }
 
-    fn enter(plan: &Plan, curve_style: CurveStyle, miner: Option<&Miner>) -> Result<Option<Self>> {
+    fn enter(
+        plan: &Plan,
+        curve_style: CurveStyle,
+        theme: Theme,
+        miner: Option<&Miner>,
+    ) -> Result<Option<Self>> {
         if !io::stdin().is_terminal()
             || !io::stderr().is_terminal()
             || !io::stdout().is_terminal()
@@ -106,6 +117,7 @@ impl Dashboard {
             prev: Frame::default(),
             size: (0, 0),
             color,
+            theme,
             last: None,
             view: View {
                 mock: miner.is_none(),
@@ -243,7 +255,7 @@ impl Dashboard {
             .clamp(1, 40);
         let origin = ((size.0 - w as u16) / 2, (size.1 - h as u16) / 2);
         self.view.stats.sample(p);
-        let mut frame = Frame::new(w, h);
+        let mut frame = Frame::new(w, h, self.theme);
         self.view.draw(&mut frame, plan, p);
         frame.paint(&self.prev, origin, self.color, size != self.size)?;
         self.size = size;
@@ -295,11 +307,11 @@ fn address(
         frame.put(
             x + 2 + i,
             y,
-            tint.map_or(if mark { Mint } else { Text }, |(accent, strength)| {
+            tint.map_or(if mark { Primary } else { Text }, |(accent, strength)| {
                 if mark {
-                    Mint
+                    Primary
                 } else {
-                    Text.flash(accent, strength)
+                    frame.flash(Text, accent, strength)
                 }
             }),
             &text[i + 2..i + 3],
@@ -318,7 +330,7 @@ impl View {
         let milestone =
             !plan.goal.is_leading() && hit.rank.total > previous.map_or(0, |r| r.rank.total);
         if hit.device != halite::engine::Device::Checkpoint {
-            self.flash = Some((Instant::now(), if milestone { Gold } else { Mint }));
+            self.flash = Some((Instant::now(), if milestone { Highlight } else { Primary }));
         }
         self.records.push_front((p.elapsed, hit));
         self.records.truncate(32);
@@ -342,9 +354,9 @@ impl View {
         } else {
             "MINING"
         };
-        let label = if p.paused { Gold } else { Mint };
+        let label = if p.paused { Highlight } else { Primary };
         let time = elapsed(p.elapsed.as_secs());
-        f.put(0, 0, Mint, "HALITE");
+        f.put(0, 0, Primary, "HALITE");
         if w >= 38 {
             f.right(0, label, &format!("{status}   {time}"));
         }
@@ -399,7 +411,11 @@ impl View {
         let heat_label = format!("thermal {heat}");
         f.put(0, 1, Text, &goal);
         if w >= goal.len() + heat_label.len() + 3 {
-            f.right(1, if heat == "nominal" { Muted } else { Gold }, &heat_label);
+            f.right(
+                1,
+                if heat == "nominal" { Muted } else { Highlight },
+                &heat_label,
+            );
         }
         f.rule(2);
         let cpu = w / 3;
@@ -407,9 +423,9 @@ impl View {
         f.put(0, 3, Muted, "CURRENT");
         f.put(cpu, 3, Muted, &format!("CPU · {}", threads(self.cpu)));
         f.put(gpu, 3, Muted, &format!("GPU · {}", self.gpu));
-        f.put(0, 4, Mint, &speed(now));
+        f.put(0, 4, Primary, &speed(now));
         f.put(cpu, 4, Text, &speed(cpu_rate));
-        f.put(gpu, 4, Blue, &speed(gpu_rate));
+        f.put(gpu, 4, Secondary, &speed(gpu_rate));
         self.stats.graphs(f);
         f.put(0, 6, Text, &format!("{} salts", grouped(p.total())));
         f.right(6, Muted, &format!("{} average", speed(rate(p.total(), p))));
@@ -428,7 +444,7 @@ impl View {
         if let Some(hit) = p.best {
             f.right(
                 8,
-                Mint,
+                Primary,
                 &format!(
                     "{}  ·  {}",
                     device(hit.device),
@@ -444,7 +460,7 @@ impl View {
                 Text,
                 &format!("0x{}", hex::encode(plan.job.salt(hit.counter))),
             );
-            f.put(0, 11, Gold, &rank_line(&plan.goal, &hit.address));
+            f.put(0, 11, Highlight, &rank_line(&plan.goal, &hit.address));
         } else {
             f.put(0, 9, Muted, "Searching…");
             if let Some(limit) = plan.limits.attempts {
@@ -482,7 +498,7 @@ impl View {
                 for (i, (when, hit)) in self.records.iter().take(bottom - history - 2).enumerate() {
                     let y = history + 1 + i;
                     f.put(0, y, Muted, &elapsed(when.as_secs()));
-                    f.put(10, y, Blue, device(hit.device));
+                    f.put(10, y, Secondary, device(hit.device));
                     address(f, 15, y, plan, &hit.address, None);
                     let count = if plan.goal.is_leading() {
                         plan.goal.zero_run(&hit.address)
@@ -511,8 +527,8 @@ impl View {
         if let Some(s) = active
             && let Some(message) = &s.message
         {
-            f.put(0, y, Gold, &format!("[{}]", s.key));
-            f.put(4, y, Mint, message);
+            f.put(0, y, Highlight, &format!("[{}]", s.key));
+            f.put(4, y, Primary, message);
             return;
         }
 
@@ -520,7 +536,7 @@ impl View {
         let mut x = 0;
         let mut hint = |key: &str, label: &str, width: usize| {
             if active.is_some_and(|s| s.key == key) {
-                f.put(x, y, Gold, &format!("[{key}] {label}"));
+                f.put(x, y, Highlight, &format!("[{key}] {label}"));
             } else {
                 f.put(x, y, Muted, &format!(" {key}  {label}"));
             }
@@ -621,11 +637,11 @@ mod tests {
                 when: Instant::now(),
                 message: message.map(String::from),
             });
-            let mut f = Frame::new(76, 1);
+            let mut f = Frame::new(76, 1, Default::default());
             v.footer(&mut f, false, true, false);
             assert!(f.plain().contains(expected));
             v.shortcut.as_mut().unwrap().when -= Duration::from_secs(3);
-            let mut f = Frame::new(76, 1);
+            let mut f = Frame::new(76, 1, Default::default());
             v.footer(&mut f, false, true, false);
             assert!(!f.plain().contains('['));
             assert!(f.plain().contains("q  finish"));
@@ -640,7 +656,7 @@ mod tests {
             (96, 25),
             (118, 40),
         ] {
-            let mut f = Frame::new(w, h);
+            let mut f = Frame::new(w, h, Default::default());
             v.draw(&mut f, &plan, &p);
             let text = f.plain();
 
@@ -672,7 +688,7 @@ mod tests {
         }
 
         v.progression = true;
-        let mut f = Frame::new(76, 20);
+        let mut f = Frame::new(76, 20, Default::default());
         v.draw(&mut f, &plan, &p);
         let text = f.plain();
         assert!(text.contains("RECORD RARITY"));
@@ -682,7 +698,7 @@ mod tests {
         v.cdf = true;
         for style in [CurveStyle::Blended, CurveStyle::Braille] {
             v.curve_style = style;
-            let mut f = Frame::new(118, 40);
+            let mut f = Frame::new(118, 40, Default::default());
             v.draw(&mut f, &plan, &p);
             let text = f.plain();
             assert!(text.contains("CDF 0–100%"));
@@ -692,7 +708,7 @@ mod tests {
 
         v.records.clear();
         let mut replay = Progress::default();
-        for (total, accent) in [(3, Gold), (3, Mint), (4, Gold)] {
+        for (total, accent) in [(3, Highlight), (3, Primary), (4, Highlight)] {
             let mut address = [0x55; 20];
             address[..total].fill(0);
             let record = Record {
@@ -714,7 +730,7 @@ mod tests {
             ..p
         };
         v.record_start = target.total();
-        let mut f = Frame::new(76, 24);
+        let mut f = Frame::new(76, 24, Default::default());
         v.draw(&mut f, &plan, &target);
         let screen = f.plain();
         for expected in ["Target", "1.00× mean this session", "63.21% of runs"] {
@@ -725,7 +741,7 @@ mod tests {
         plan.goal = Goal::ends(Some("cafe"), Some("beef")).unwrap();
         v.chance = plan.goal.probability();
         v.zeros = None;
-        let mut f = Frame::new(76, 24);
+        let mut f = Frame::new(76, 24, Default::default());
         v.draw(&mut f, &plan, &Progress { best: None, ..p });
         let screen = f.plain();
         for expected in [
@@ -742,7 +758,7 @@ mod tests {
         plan.goal = Goal::most_leading_zeros(None).unwrap();
         v.chance = None;
         v.record_start = p.total();
-        let mut f = Frame::new(76, 20);
+        let mut f = Frame::new(76, 20, Default::default());
         v.draw(&mut f, &plan, &p);
         let screen = f.plain();
         for expected in ["Longer run", "0.00× mean since record", "DIGITS", "▲"] {

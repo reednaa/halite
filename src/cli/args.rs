@@ -27,6 +27,19 @@ pub enum CurveStyle {
     Blended,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum Theme {
+    #[default]
+    #[value(alias = "green")]
+    Classic,
+    #[value(alias = "orange")]
+    RockSalt,
+    #[value(alias = "pink")]
+    Himalaya,
+    #[value(alias = "blue")]
+    SeaSalt,
+}
+
 #[derive(Debug, Parser)]
 #[command(name="halite",arg_required_else_help=true,version,about="Mine EVM CREATE2 addresses on Apple Silicon",long_about=None,
 after_help="Examples
@@ -121,6 +134,9 @@ pub struct Cli {
     #[arg(long,value_name="FILE",help_heading="Output",
         conflicts_with_all=["input","deployer","prefix","pattern","mask","value","postfix","contains","most_zeros","most_leading_zeros","start","salt_prefix"])]
     pub resume: Option<PathBuf>,
+    /// Dashboard palette. Also accepts green, orange, pink and blue. NO_COLOR disables all colors.
+    #[arg(long, value_enum, default_value_t, help_heading = "Output")]
+    pub theme: Theme,
     /// Dashboard wait curve style. Blended uses true color and falls back to Braille with NO_COLOR.
     #[arg(long, value_enum, default_value = "braille", help_heading = "Output")]
     pub curve_style: CurveStyle,
@@ -413,6 +429,26 @@ mod tests {
         for flag in ["--output", "--checkpoint", "--resume", "--init-code"] {
             assert!(Cli::try_parse_from(["halite", "--mock", flag, "file"]).is_err());
         }
+    }
+
+    #[test]
+    fn dashboard_theme() {
+        let default = Cli::try_parse_from(["halite", "--init-code", "00"]).unwrap();
+        assert_eq!(default.theme, Theme::Classic);
+        for (name, theme) in [
+            ("classic", Theme::Classic),
+            ("green", Theme::Classic),
+            ("rock-salt", Theme::RockSalt),
+            ("orange", Theme::RockSalt),
+            ("himalaya", Theme::Himalaya),
+            ("pink", Theme::Himalaya),
+            ("sea-salt", Theme::SeaSalt),
+            ("blue", Theme::SeaSalt),
+        ] {
+            let cli = Cli::try_parse_from(["halite", "--mock", "--theme", name]).unwrap();
+            assert_eq!(cli.theme, theme);
+        }
+        assert!(Cli::try_parse_from(["halite", "--mock", "--theme", "unknown"]).is_err());
     }
 
     #[test]

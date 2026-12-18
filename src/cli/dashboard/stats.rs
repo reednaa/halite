@@ -38,7 +38,7 @@ impl Stats {
 
     pub fn graphs(&self, f: &mut super::Frame) {
         let w = f.width();
-        for (i, ink) in [super::Mint, super::Text, super::Blue]
+        for (i, ink) in [super::Primary, super::Text, super::Secondary]
             .into_iter()
             .enumerate()
         {
