@@ -27,7 +27,7 @@ use std::{
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
     if cli.mock {
-        return dashboard::mock::run(cli.curve_style);
+        return dashboard::mock::run(cli.curve_style, cli.theme);
     }
     if let Some((deployment, salt)) = cli.verify()? {
         return output::verify(deployment, salt, &cli.target.goal()?, cli.json);
@@ -66,7 +66,7 @@ pub fn run() -> Result<()> {
     let mut ui = if cli.json || cli.no_tui {
         None
     } else {
-        dashboard::Dashboard::open(&plan, &miner, cli.curve_style)?
+        dashboard::Dashboard::open(&plan, &miner, cli.curve_style, cli.theme)?
     };
     let mut last = Instant::now();
     if !cli.json && ui.is_none() {

@@ -201,6 +201,16 @@ At 80×24 or larger, the dashboard plots the exponential approximation to the wa
 
 Run `halite --mock` to preview the interactive dashboard with a looping 30-second synthetic session. It starts ten seconds in with populated charts. Mock mode skips miner setup, disables copying and writes no results. The example addresses and salts are unrelated.
 
+Choose a dashboard palette with `--theme`. The default is `classic` (mint). Preview the alternatives without mining by running any of these commands.
+
+```sh
+halite --mock --theme rock-salt  # orange
+halite --mock --theme himalaya   # pink
+halite --mock --theme sea-salt   # blue
+```
+
+The same flag works on live and resumed runs. Set `NO_COLOR` to disable dashboard colors.
+
 The combined, CPU and GPU throughput charts use independent scales. Use `--curve-style blended` for a shaded wait curve in true-color terminals. Braille is the default and is always used with `NO_COLOR`.
 
 In ranked searches, the curve resets after each improvement unless you set a fixed `--stop-zeros` target. Milestones show the mean wait and the chance of reaching each threshold this session. ◆ marks the current best. “Beats” compares the record with runs of the same size, excluding ties.

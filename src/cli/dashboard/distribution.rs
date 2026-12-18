@@ -91,7 +91,7 @@ impl View {
             f.put(
                 13,
                 8,
-                Gold,
+                Highlight,
                 &format!("Beats {} of runs at this work", percent(weaker)),
             );
         }
@@ -123,7 +123,7 @@ impl View {
         } else {
             ("First zero", milestone(1), total)
         };
-        f.put(0, 12, Blue, &stats::odds(title, chance, rate));
+        f.put(0, 12, Secondary, &stats::odds(title, chance, rate));
         if chance == 0. {
             f.rule(13);
             return 14;
@@ -174,8 +174,8 @@ impl View {
                 let odds = -log_survival(prob, total).exp_m1();
                 let y = 15 + i;
                 let (icon, color) = match best {
-                    Some(b) if b == k => ("◆", Gold),
-                    Some(b) if b > k => ("✓", Mint),
+                    Some(b) if b == k => ("◆", Highlight),
+                    Some(b) if b > k => ("✓", Primary),
                     _ => (" ", Text),
                 };
                 f.put(
@@ -186,14 +186,14 @@ impl View {
                 );
                 let filled = (8. * odds).round() as usize;
                 f.put(x + 16, y, Rule, "░░░░░░░░");
-                f.put(x + 16, y, Blue, &"█".repeat(filled));
+                f.put(x + 16, y, Secondary, &"█".repeat(filled));
                 f.right(y, color, &percent(odds));
             }
         }
         let curve_rows = rows - usize::from(!plan.goal.is_ranked() && rows >= 4);
         curve(f, width, curve_rows, work, self.curve_style);
         if self.cdf {
-            f.right(12, Gold, "CDF 0–100%");
+            f.right(12, Highlight, "CDF 0–100%");
             let values: Vec<_> = (0..2 * width)
                 .map(|i| {
                     let t = 5. * i as f64 / (2 * width - 1) as f64;
@@ -205,7 +205,7 @@ impl View {
                     }
                 })
                 .collect();
-            super::charts::line(f, 0, 14, (curve_rows - 2).max(1), Gold, &values);
+            super::charts::line(f, 0, 14, (curve_rows - 2).max(1), Highlight, &values);
         }
         if !plan.goal.is_ranked() && rows >= 4 {
             let mut line = String::new();
@@ -213,7 +213,7 @@ impl View {
                 let t = time(quantile(chance, q as f64 / 100.) / rate);
                 line.push_str(&format!("P{q}  {t}      "));
             }
-            f.put(0, 13 + rows, Gold, &line);
+            f.put(0, 13 + rows, Highlight, &line);
         }
         14 + rows
     }
@@ -226,7 +226,7 @@ fn curve(f: &mut Frame, width: usize, rows: usize, work: f64, style: CurveStyle)
     let marker = (work.min(5.) * scale).round() as usize;
     let axis = 14 + height;
     for x in 0..width {
-        let ink = if x < marker { Mint } else { Muted };
+        let ink = if x < marker { Primary } else { Muted };
         match style {
             CurveStyle::Braille => {
                 // Sample both dot columns of each 2×4 Braille cell, filling from the bottom.
@@ -267,9 +267,9 @@ fn curve(f: &mut Frame, width: usize, rows: usize, work: f64, style: CurveStyle)
     }
     for (t, label) in [(1., "mean"), (10f64.ln(), "90%"), (100f64.ln(), "99%")] {
         let x = (t * scale).round() as usize;
-        f.put(x, axis, Gold, "┬");
+        f.put(x, axis, Highlight, "┬");
         if rows > 2 {
-            f.put(x - 1, axis + 1, Gold, label);
+            f.put(x - 1, axis + 1, Highlight, label);
         }
     }
     f.put(marker, axis, Text, if work > 5. { "▶" } else { "▲" });
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn curve_samples_both_braille_columns() {
-        let mut frame = Frame::new(84, 23);
+        let mut frame = Frame::new(84, 23, Default::default());
         curve(&mut frame, 84, 9, 0.39, CurveStyle::Braille);
         let plain = frame.plain();
         assert_eq!(plain.lines().nth(14).unwrap().trim_end(), "⣿⣦⡀");
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn blended_curve_preserves_axis_and_tail() {
-        let mut frame = Frame::new(84, 23);
+        let mut frame = Frame::new(84, 23, Default::default());
         curve(&mut frame, 84, 9, 0.39, CurveStyle::Blended);
         let plain = frame.plain();
         assert_eq!(plain.lines().nth(20).unwrap(), "▄".repeat(84));

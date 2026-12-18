@@ -44,7 +44,12 @@ impl View {
             f.height() - 2
         };
         let rows = (end - 14).min(8);
-        f.put(0, 12, Blue, "RECORD RARITY   ·   1 in N   ·   log scale");
+        f.put(
+            0,
+            12,
+            Secondary,
+            "RECORD RARITY   ·   1 in N   ·   log scale",
+        );
         f.right(12, Muted, "SESSION TIME");
         let points: Vec<_> = self
             .records
@@ -77,12 +82,12 @@ impl View {
                 (points[next].1 - low) / (high - low)
             });
         }
-        line(f, 12 + start, 13, rows, Mint, &samples);
+        line(f, 12 + start, 13, rows, Primary, &samples);
         let label = |n: f64| stats::compact(10f64.powf(n));
         if high == low {
-            f.put(0, 13 + (rows - 1) / 2, Gold, &label(high));
+            f.put(0, 13 + (rows - 1) / 2, Highlight, &label(high));
         } else {
-            f.put(0, 13, Gold, &label(high));
+            f.put(0, 13, Highlight, &label(high));
             f.put(0, 12 + rows, Muted, &label(low));
         }
         f.put(12, 13 + rows, Muted, "00:00:00");
