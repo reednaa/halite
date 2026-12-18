@@ -1,6 +1,6 @@
 //! Compile and validate Metal before taking any counters from the allocator.
 use super::{Backend, Work};
-use crate::{Goal, Job, metal::Gpu};
+use crate::{FactoryJob, Goal, metal::Gpu};
 use anyhow::{Context, Result, anyhow};
 use std::sync::{Arc, OnceLock};
 use std::{
@@ -15,7 +15,7 @@ pub(super) struct MetalStartup {
 }
 
 impl MetalStartup {
-    pub(super) fn start(job: Job, goal: &Goal, backend: Backend) -> Result<Self> {
+    pub(super) fn start(job: FactoryJob, goal: &Goal, backend: Backend) -> Result<Self> {
         let result = Arc::new(OnceLock::new());
         if backend == Backend::Gpu {
             let gpu = Gpu::new(job, goal).context("initializing the required Metal backend")?;

@@ -5,7 +5,7 @@ mod work;
 use crate::metal::Gpu;
 #[cfg(target_os = "macos")]
 mod startup;
-use crate::{Address, Batch, Candidate, Goal, Job, Rank, cpu::Cpu};
+use crate::{Address, Batch, Candidate, FactoryJob, Goal, Rank, cpu::Cpu};
 use anyhow::{Context, Result, anyhow, ensure};
 #[cfg(target_os = "macos")]
 use startup::MetalStartup;
@@ -163,7 +163,7 @@ impl Progress {
 }
 
 pub struct Miner {
-    job: Job,
+    job: FactoryJob,
     goal: Goal,
     cpu: Cpu,
     threads: usize,
@@ -186,7 +186,8 @@ type Results = SyncSender<Result<Completion>>;
 impl Miner {
     /// Begin Metal setup in parallel with hybrid searches. GPU-only mode
     /// waits here. Benchmarks wait before starting their timed work.
-    pub fn new(job: Job, goal: Goal, settings: Settings) -> Result<Self> {
+    pub fn new(job: impl Into<FactoryJob>, goal: Goal, settings: Settings) -> Result<Self> {
+        let job = job.into();
         ensure!(
             settings.threads <= 256,
             "too many CPU threads (maximum 256)"
@@ -204,7 +205,7 @@ impl Miner {
         };
         #[cfg(target_os = "macos")]
         let gpu = (settings.backend != Backend::Cpu)
-            .then(|| MetalStartup::start(job, &goal, settings.backend))
+            .then(|| MetalStartup::start(job.clone(), &goal, settings.backend))
             .transpose()?;
         #[cfg(not(target_os = "macos"))]
         let fallback = {
@@ -215,8 +216,8 @@ impl Miner {
             (settings.backend == Backend::Auto).then(|| "Metal requires macOS".into())
         };
         Ok(Self {
+            cpu: Cpu::new(job.clone(), &goal),
             job,
-            cpu: Cpu::new(job, &goal),
             goal,
             threads,
             #[cfg(not(target_os = "macos"))]
@@ -281,7 +282,7 @@ impl Miner {
         let address = self.job.address(counter);
         ensure!(
             self.goal.matches(&address),
-            "{device:?} counter {counter} failed independent CREATE2 pattern verification"
+            "{device:?} counter {counter} failed independent address pattern verification"
         );
         Ok(Record {
             counter,

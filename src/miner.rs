@@ -1,13 +1,13 @@
 use crate::{
-    Address, Deployment, Goal, Job, Salt,
+    Address, Factory, Goal, Salt,
     engine::{self, Action, Backend, Limits, Settings},
 };
 use anyhow::Result;
 
-/// A prefix search starting at counter zero with a zero-filled 24-byte salt prefix.
+/// A prefix search starting at counter zero with the factory's default salt prefix.
 /// Use [engine::Miner] for custom salt prefixes, time limits or progress events.
 pub struct Miner {
-    deployment: Deployment,
+    factory: Factory,
     backend: Backend,
 }
 
@@ -17,7 +17,7 @@ pub struct PrefixSearch {
     goal: Goal,
 }
 
-/// A verified CREATE2 match.
+/// A verified match with the raw factory salt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Match {
     pub address: Address,
@@ -26,9 +26,9 @@ pub struct Match {
 
 impl Miner {
     /// Select the available hardware automatically.
-    pub fn new(deployment: Deployment) -> Self {
+    pub fn new(factory: impl Into<Factory>) -> Self {
         Self {
-            deployment,
+            factory: factory.into(),
             backend: Backend::Auto,
         }
     }
@@ -58,15 +58,14 @@ impl PrefixSearch {
     /// Block until a match is found or the 64-bit counter space is exhausted.
     /// Long prefixes can take an impractical amount of time.
     pub fn search(self) -> Result<Match> {
-        let job = Job {
-            deployment: self.miner.deployment,
-            salt_prefix: [0; 24],
-        };
+        let factory = self.miner.factory;
+        let prefix = factory.derivation.salt_prefix();
+        let job = factory.job(prefix)?;
         let settings = Settings {
             backend: self.miner.backend,
             ..Settings::default()
         };
-        let result = engine::Miner::new(job, self.goal, settings)?
+        let result = engine::Miner::new(job.clone(), self.goal, settings)?
             .run(Limits::default(), |_, _| Ok(Action::Continue))?;
         let record = result
             .best

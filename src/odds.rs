@@ -1,4 +1,4 @@
-//! Search probabilities assuming uniformly distributed CREATE2 addresses.
+//! Search probabilities assuming uniformly distributed contract addresses.
 //! All tail probabilities are accumulated directly, including very rare
 //! cases where subtracting from 1 would lose every significant bit.
 

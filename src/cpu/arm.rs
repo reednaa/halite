@@ -1,6 +1,9 @@
-use crate::{Address, Batch, Candidate, Goal, Job, goal::Filter, keccak::prepare};
-
-use super::neon;
+use super::{chain::Chain, neon};
+use crate::{
+    Address, Batch, Candidate, FactoryJob, Goal, Job, Method,
+    goal::Filter,
+    keccak::{SaltInput, prepare},
+};
 
 fn address([a, b, c]: [u64; 3]) -> Address {
     let mut bytes = [0; 20];
@@ -32,6 +35,8 @@ impl Inclusion {
 
 pub struct Cpu {
     job: Job,
+    create3: bool,
+    salt_input: Option<SaltInput>,
     goal: Goal,
     filters: Vec<Filter>,
     contains: Option<Inclusion>,
@@ -64,9 +69,12 @@ impl Cpu {
         (filter.mask[i] != 0).then_some((i, filter.mask[i], filter.value[i]))
     }
 
-    pub fn new(job: Job, goal: &Goal) -> Self {
+    pub fn new(job: impl Into<FactoryJob>, goal: &Goal) -> Self {
+        let job = job.into();
         Self {
-            job,
+            job: job.raw(),
+            create3: job.factory().method == Method::Create3,
+            salt_input: SaltInput::new(&job),
             goal: goal.clone(),
             filters: goal.filters(),
             contains: goal.inclusion().map(Inclusion::new),
@@ -75,6 +83,21 @@ impl Cpu {
 
     pub fn search(&self, batch: Batch, floor: u32) -> Option<Candidate> {
         let mut block = neon::Block::new(prepare(&self.job, batch.high()));
+        if !self.create3 && self.salt_input.is_none() {
+            return self.scan(batch, floor, &mut block, neon::Block::hash);
+        }
+        let input = self.salt_input.map(|salt| salt.prepare(batch.high()));
+        let mut chain = Chain::new(block, input, &self.job.deployment, self.create3);
+        self.scan(batch, floor, &mut chain, Chain::hash)
+    }
+
+    fn scan<B>(
+        &self,
+        batch: Batch,
+        floor: u32,
+        block: &mut B,
+        hash: impl Fn(&mut B, u32) -> &[neon::Pair; 4],
+    ) -> Option<Candidate> {
         let mut best = None;
         let mut threshold = floor;
         let count_zeros = self.filters.is_empty() && self.goal.is_zeros();
@@ -87,7 +110,7 @@ impl Cpu {
             threshold = 1;
         }
         for i in (0..batch.len).step_by(neon::WIDTH) {
-            let pairs = block.hash(batch.start as u32 + i);
+            let pairs = hash(block, batch.start as u32 + i);
             if count_zeros && neon::zeros(pairs) < ((threshold >> 18) as u8).max(1) {
                 continue;
             }
@@ -199,6 +222,50 @@ mod tests {
                 let goal = Goal::ends(Some(&text), None).unwrap();
                 let hit = Cpu::new(job, &goal).search(batch, 0);
                 assert_eq!(hit.map(|c| c.counter), (slot < len).then_some(counter));
+            }
+        }
+    }
+
+    #[test]
+    fn chained_lanes_match_full_hashes() {
+        use crate::{Factory, SaltDerivation};
+        let mut job = demo();
+        job.salt_prefix = std::array::from_fn(|i| (i * 71 + 3) as u8);
+        for size in (0..=140)
+            .map(Some)
+            .chain([None, Some(240), Some(511), Some(4096)])
+        {
+            for create3 in [false, true] {
+                let mut factory = Factory::from(job.deployment);
+                if create3 {
+                    factory.method = Method::Create3;
+                }
+                if let Some(n) = size {
+                    factory.derivation =
+                        SaltDerivation::Keccak((0..n).map(|i| (i * 71) as u8).collect());
+                }
+                let resolved = factory.job(job.salt_prefix).unwrap();
+                for high in [0, 0x1234_5678, u32::MAX] {
+                    let block = neon::Block::new(prepare(&job, high));
+                    let input = SaltInput::new(&resolved).map(|s| s.prepare(high));
+                    let mut chain = Chain::new(block, input, &job.deployment, create3);
+                    for low in [0, 253, 0x1234_abcd, u32::MAX - 7] {
+                        for (i, lanes) in chain
+                            .hash(low)
+                            .iter()
+                            .copied()
+                            .flat_map(neon::unpack)
+                            .enumerate()
+                        {
+                            let n = (u64::from(high) << 32) + u64::from(low) + i as u64;
+                            assert_eq!(
+                                address(lanes),
+                                resolved.address(n),
+                                "prefix {size:?} create3={create3} counter={n:x}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }

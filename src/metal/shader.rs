@@ -1,7 +1,7 @@
 use crate::{
     Goal,
     goal::Filter,
-    keccak::{RC, RHO, counter_rotations, pi},
+    keccak::{RATE, RC, RHO, counter_rotations, pi},
 };
 use std::fmt::Write;
 
@@ -38,7 +38,7 @@ fn test(f: &Filter) -> String {
 
 /// Named variables avoid a dynamically indexed, thread-local 25-lane array.
 /// The Metal compiler can keep both halves of every lane in registers.
-pub(super) fn source(goal: &Goal) -> String {
+pub(super) fn source(goal: &Goal, offset: Option<usize>, create3: bool) -> String {
     let mut select = String::new();
     if let Some(prefix) = goal.ranked_prefix() {
         if let Some(filter) = goal.filters().first() {
@@ -66,13 +66,133 @@ pub(super) fn source(goal: &Goal) -> String {
              }",
         );
     }
+    // One round per loop keeps code size down when the shader contains
+    // several permutations. The original single-hash shader prefers three.
+    let unroll = if offset.is_none() && !create3 {
+        "3"
+    } else {
+        "1"
+    };
     let (theta, body) = round();
     include_str!("miner.metal")
         .replace("/* ROUND_CONSTANTS */", &RC.map(literal).join(",\n"))
-        .replace("/* FIRST_ROUND */", &first_round())
+        .replace("/* HASH */", &hash(offset, create3))
+        .replace("/* UNROLL */", unroll)
         .replace("/* THETA */", &theta)
         .replace("/* RHO_PI_CHI */", &body)
         .replace("/* SELECT */", &select)
+}
+
+// Generate only the stages used by this factory. Each thread keeps
+// intermediate digests in the even/odd planes, with no buffer round trip.
+fn hash(offset: Option<usize>, create3: bool) -> String {
+    let mut code = String::new();
+    if let Some(offset) = offset {
+        code.push_str("Lane w; { Lane delta = interleave(p.start + tid);\n");
+        for i in 0..25 {
+            writeln!(code, "Lane a{i} = p.base[{i}];").unwrap();
+        }
+        // The four counter bytes use 16 bits per plane. At most two
+        // lanes change. A full rate block needs a fresh padding block.
+        let lane = offset / 8;
+        let shift = (offset % 8) * 4;
+        writeln!(code, "a{lane} ^= delta << {shift}u;").unwrap();
+        if shift > 16 && lane < 16 {
+            writeln!(code, "a{} ^= delta >> {}u;", lane + 1, 32 - shift).unwrap();
+        }
+        if offset + 4 >= RATE {
+            rounds(&mut code, 0, 24);
+            let tail = offset + 4 - RATE;
+            writeln!(
+                code,
+                "a0 ^= (delta >> {}u) ^ {};",
+                16 - 4 * tail,
+                literal(1 << (8 * tail))
+            )
+            .unwrap();
+            writeln!(code, "a16 ^= {};", literal(1 << 63)).unwrap();
+        }
+        digest(&mut code, false, true);
+
+        // ff || deployer || derived salt || init-code hash. The salt
+        // begins at byte 21, or bit 20 in each plane of lane 2.
+        let mut input: [String; 25] = std::array::from_fn(|i| match i {
+            0..=10 => format!("p.fixedInput[{i}]"),
+            16 => literal(1 << 63),
+            _ => "Lane(0u)".into(),
+        });
+        input[2].push_str(" | (w << 20u)");
+        input[3] = "(w >> 12u) | (x << 20u)".into();
+        input[4] = "(x >> 12u) | (y << 20u)".into();
+        input[5] = "(y >> 12u) | (z << 20u)".into();
+        input[6].push_str(" | (z >> 12u)");
+        block(&mut code, input);
+    } else {
+        code.push_str("{ Lane delta = interleave(p.start + tid) << 4u;\n");
+        code.push_str(&first_round());
+        digest(&mut code, true, false);
+    }
+    if create3 {
+        // d6 94 || proxy || 01 followed by the Keccak domain and pad.
+        let mut input: [String; 25] = std::array::from_fn(|_| "Lane(0u)".into());
+        input[0] = format!("{} | ((x >> 8u) & 0xffff00u) | (y << 24u)", literal(0x94d6));
+        input[1] = "(y >> 8u) | (z << 24u)".into();
+        input[2] = format!("(z >> 8u) | {}", literal(0x0101_0000_0000_0000));
+        input[16] = literal(1 << 63);
+        block(&mut code, input);
+    }
+    code
+}
+
+fn block(code: &mut String, input: [String; 25]) {
+    code.push_str("{\n");
+    for (i, expr) in input.iter().enumerate() {
+        writeln!(code, "Lane a{i} = {expr};").unwrap();
+    }
+    digest(code, false, false);
+}
+
+fn rounds(code: &mut String, start: u32, end: u32) {
+    writeln!(
+        code,
+        "
+    #pragma clang loop unroll_count(/* UNROLL */)
+    for (uint round = {start}; round < {end}; ++round) {{
+        /* THETA */
+        /* RHO_PI_CHI */
+        a0 ^= rc[round];
+    }}"
+    )
+    .unwrap();
+}
+
+fn digest(code: &mut String, prepared: bool, full: bool) {
+    // Pull the first round out of the loop so the compiler can fold
+    // the many zero lanes of CREATE2 and RLP inputs.
+    if !prepared {
+        code.push_str("{ /* THETA */ /* RHO_PI_CHI */ }\n");
+    }
+    code.push_str("a0 ^= rc[0];\n");
+    rounds(code, 1, 23);
+    // The final chi needs only row zero. Salt hashes also need lane
+    // zero and its iota. Address hashes discard it.
+    code.push_str(
+        "
+    /* THETA */
+    Lane b0 = a0 ^ Lane(d0x, d0y);
+    Lane b1 = rol<44>(a6 ^ Lane(d1x, d1y));
+    Lane b2 = rol<43>(a12 ^ Lane(d2x, d2y));
+    Lane b3 = rol<21>(a18 ^ Lane(d3x, d3y));
+    Lane b4 = rol<14>(a24 ^ Lane(d4x, d4y));
+    x = b1 ^ (~b2 & b3);
+    y = b2 ^ (~b3 & b4);
+    z = b3 ^ (~b4 & b0);
+    ",
+    );
+    if full {
+        code.push_str("w = b0 ^ (~b1 & b2) ^ rc[23];\n");
+    }
+    code.push_str("}\n");
 }
 
 fn pattern(code: &mut String, goal: &Goal) -> String {
