@@ -1,4 +1,4 @@
-use crate::Address;
+use crate::{Address, AddressMask};
 use anyhow::{Result, ensure};
 use std::fmt;
 
@@ -10,6 +10,7 @@ enum Kind {
     Ranked { prefix: String, leading: bool },
     Ends { prefix: String, postfix: String },
     Contains(String),
+    Any(Vec<AddressMask>),
 }
 
 /// Mask and value in little-endian Keccak output lanes 1, 2, 3.
@@ -42,7 +43,7 @@ impl Filter {
     }
 }
 
-fn normalized(text: &str) -> Result<String> {
+pub(crate) fn normalized(text: &str) -> Result<String> {
     let text = text
         .strip_prefix("0x")
         .or_else(|| text.strip_prefix("0X"))
@@ -131,6 +132,19 @@ impl Goal {
         Ok(Self(Kind::Ends { prefix, postfix }))
     }
 
+    /// Match any of one to eight fixed address masks in a single search.
+    pub fn any(targets: Vec<AddressMask>) -> Result<Self> {
+        ensure!(
+            (1..=8).contains(&targets.len()),
+            "provide one to eight targets"
+        );
+        ensure!(
+            targets.iter().all(|m| m.bits() > 0),
+            "each target must constrain at least one bit"
+        );
+        Ok(Self(Kind::Any(targets)))
+    }
+
     pub fn contains(text: &str) -> Result<Self> {
         Ok(Self(Kind::Contains(normalized(text)?)))
     }
@@ -146,6 +160,7 @@ impl Goal {
             Kind::Ends { prefix, postfix } => {
                 Some(16f64.powi(-((prefix.len() + postfix.len()).min(40) as i32)))
             }
+            Kind::Any(targets) => Some(crate::goal_mask::probability(targets)),
             Kind::Contains(s) => Some(crate::odds::contains(s)),
         }
     }
@@ -170,6 +185,11 @@ impl Goal {
                 out[..prefix.len()].fill(true);
                 out[40 - postfix.len()..].fill(true);
             }
+            Kind::Any(targets) => {
+                for target in targets.iter().filter(|t| t.matches(address)) {
+                    target.highlight(&mut out);
+                }
+            }
             Kind::Contains(s) => {
                 for (i, w) in hex::encode(address).as_bytes().windows(s.len()).enumerate() {
                     if s.as_bytes() == w {
@@ -187,6 +207,7 @@ impl Goal {
         match &self.0 {
             Kind::Ranked { prefix, .. } => text.starts_with(prefix),
             Kind::Ends { prefix, postfix } => text.starts_with(prefix) && text.ends_with(postfix),
+            Kind::Any(targets) => targets.iter().any(|m| m.matches(address)),
             Kind::Contains(pattern) => text.contains(pattern),
         }
     }
@@ -214,6 +235,7 @@ impl Goal {
                 f.put(40 - postfix.len(), postfix).unwrap();
                 vec![f]
             }
+            Kind::Any(targets) => targets.iter().map(AddressMask::filter).collect(),
             Kind::Contains(pattern) => (0..=40 - pattern.len())
                 .map(|start| {
                     let mut f = Filter::default();
@@ -237,6 +259,15 @@ impl fmt::Display for Goal {
                 } else {
                     "most zero bytes"
                 })
+            }
+            Kind::Any(targets) => {
+                for (i, target) in targets.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(" or ")?;
+                    }
+                    write!(f, "{target}")?;
+                }
+                Ok(())
             }
             Kind::Contains(pattern) => write!(f, "contains {pattern}"),
             Kind::Ends { prefix, postfix } => {

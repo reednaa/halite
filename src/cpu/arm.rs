@@ -46,6 +46,14 @@ impl Cpu {
             return None;
         }
         let mut filter = self.filters.first().copied().unwrap_or_default();
+        // Only bits constrained to the same value in every alternative
+        // can reject an entire block before testing individual masks.
+        for other in self.filters.iter().skip(1) {
+            for i in 0..3 {
+                filter.mask[i] &= other.mask[i] & !(filter.value[i] ^ other.value[i]);
+                filter.value[i] &= filter.mask[i];
+            }
+        }
         if self.goal.is_leading() && floor != 0 {
             let start = self.goal.ranked_prefix().unwrap().len();
             let zeros = "0000000000000000000000000000000000000000";

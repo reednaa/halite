@@ -22,6 +22,8 @@ pub use miner::{Match, Miner, PrefixSearch};
 
 mod address;
 mod goal;
+mod goal_mask;
+pub use goal_mask::AddressMask;
 mod keccak;
 mod rank;
 

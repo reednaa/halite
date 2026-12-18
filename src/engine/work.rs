@@ -70,6 +70,11 @@ impl Work {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn done(&self) -> bool {
+        self.cursor.lock().unwrap().done()
+    }
+
     /// GPU workers drain already-submitted work before waiting on pause.
     pub(super) fn take(&self, size: u32, wait: bool) -> Option<(Batch, u32)> {
         let mut cur = self.cursor.lock().unwrap();

@@ -8,6 +8,8 @@ struct Params {
     Lane base[25];
     uint start;
     uint floor;
+    uint auditOffset;
+    uint reserved;
 };
 
 constant Lane rc[24] = { /* ROUND_CONSTANTS */ };
@@ -76,5 +78,16 @@ kernel void search(constant Params &p [[buffer(0)]],
     Lane x = b1 ^ (~b2 & b3);
     Lane y = b2 ^ (~b3 & b4);
     Lane z = b3 ^ (~b4 & b0);
+    // During startup only, expose the same lanes consumed by the
+    // specialised matcher. Leave its normal result area untouched.
+    if (p.auditOffset != 0u) {
+        device atomic_uint *dst = out + p.auditOffset + 6u * tid;
+        atomic_store_explicit(dst, x.x >> 16, memory_order_relaxed);
+        atomic_store_explicit(dst + 1, x.y >> 16, memory_order_relaxed);
+        atomic_store_explicit(dst + 2, y.x, memory_order_relaxed);
+        atomic_store_explicit(dst + 3, y.y, memory_order_relaxed);
+        atomic_store_explicit(dst + 4, z.x, memory_order_relaxed);
+        atomic_store_explicit(dst + 5, z.y, memory_order_relaxed);
+    }
     /* SELECT */
 }

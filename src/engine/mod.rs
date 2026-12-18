@@ -3,8 +3,12 @@ mod work;
 
 #[cfg(target_os = "macos")]
 use crate::metal::Gpu;
+#[cfg(target_os = "macos")]
+mod startup;
 use crate::{Address, Batch, Candidate, Goal, Job, Rank, cpu::Cpu};
 use anyhow::{Context, Result, anyhow, ensure};
+#[cfg(target_os = "macos")]
+use startup::MetalStartup;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::mpsc::{self, RecvTimeoutError, SyncSender},
@@ -164,9 +168,10 @@ pub struct Miner {
     cpu: Cpu,
     threads: usize,
     #[cfg(target_os = "macos")]
-    gpu: Option<Gpu>,
+    gpu: Option<MetalStartup>,
     #[cfg(target_os = "macos")]
     gpu_batch: u32,
+    #[cfg(not(target_os = "macos"))]
     fallback: Option<String>,
 }
 
@@ -179,8 +184,8 @@ struct Completion {
 type Results = SyncSender<Result<Completion>>;
 
 impl Miner {
-    /// Compile Metal once per run. Compilation and CLI setup are excluded
-    /// from the elapsed time reported by the search.
+    /// Begin Metal setup in parallel with hybrid searches. GPU-only mode
+    /// waits here. Benchmarks wait before starting their timed work.
     pub fn new(job: Job, goal: Goal, settings: Settings) -> Result<Self> {
         ensure!(
             settings.threads <= 256,
@@ -197,35 +202,24 @@ impl Miner {
         } else {
             thread::available_parallelism().map_or(1, usize::from)
         };
-        let mut fallback = None;
         #[cfg(target_os = "macos")]
-        let gpu = if settings.backend == Backend::Cpu {
-            None
-        } else {
-            match Gpu::new(job, &goal) {
-                Ok(gpu) => Some(gpu),
-                Err(err) if settings.backend == Backend::Auto => {
-                    fallback = Some(format!("{err:#}"));
-                    None
-                }
-                Err(err) => return Err(err.context("initializing the required Metal backend")),
-            }
-        };
+        let gpu = (settings.backend != Backend::Cpu)
+            .then(|| MetalStartup::start(job, &goal, settings.backend))
+            .transpose()?;
         #[cfg(not(target_os = "macos"))]
-        {
+        let fallback = {
             ensure!(
                 !matches!(settings.backend, Backend::Gpu | Backend::Both),
                 "Metal requires macOS"
             );
-            if settings.backend == Backend::Auto {
-                fallback = Some("Metal requires macOS".into())
-            }
-        }
+            (settings.backend == Backend::Auto).then(|| "Metal requires macOS".into())
+        };
         Ok(Self {
             job,
             cpu: Cpu::new(job, &goal),
             goal,
             threads,
+            #[cfg(not(target_os = "macos"))]
             fallback,
             #[cfg(target_os = "macos")]
             gpu,
@@ -241,7 +235,13 @@ impl Miner {
     pub fn gpu_name(&self) -> Option<String> {
         #[cfg(target_os = "macos")]
         {
-            self.gpu.as_ref().map(Gpu::name)
+            self.gpu
+                .as_ref()?
+                .result
+                .get()?
+                .as_ref()
+                .ok()
+                .map(Gpu::name)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -249,7 +249,31 @@ impl Miner {
         }
     }
 
+    pub fn gpu_pending(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.result.get().is_none())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     pub fn fallback(&self) -> Option<&str> {
+        #[cfg(target_os = "macos")]
+        {
+            self.gpu
+                .as_ref()?
+                .result
+                .get()?
+                .as_ref()
+                .err()
+                .map(String::as_str)
+        }
+        #[cfg(not(target_os = "macos"))]
         self.fallback.as_deref()
     }
 
@@ -322,6 +346,12 @@ impl Miner {
             observe(Event::Finished, &state)?;
             return Ok(state);
         }
+        #[cfg(target_os = "macos")]
+        if limits.benchmark
+            && let Some(startup) = &self.gpu
+        {
+            startup.ready(None)?;
+        }
         let work = Work::new(
             &limits,
             state.best.map_or(0, |r| self.goal.score(&r.address)),
@@ -332,7 +362,10 @@ impl Miner {
             #[cfg(target_os = "macos")]
             if let Some(gpu) = &self.gpu {
                 spawn(scope, &tx, "metal".into(), |tx| {
-                    gpu_worker(gpu, &work, tx, self.gpu_batch)
+                    if let Some(device) = gpu.ready(Some(&work))? {
+                        gpu_worker(device, &work, tx, self.gpu_batch)?;
+                    }
+                    Ok(())
                 })?;
             }
             for i in 0..self.threads {

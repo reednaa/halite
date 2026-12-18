@@ -18,6 +18,8 @@ struct Params {
     base: [[u32; 2]; 25],
     start: u32,
     floor: u32,
+    audit_offset: u32,
+    reserved: u32,
 }
 
 pub struct Gpu {
@@ -72,15 +74,63 @@ impl Gpu {
                 pipeline.threadExecutionWidth() == 32 && group_size.is_multiple_of(32),
                 "expected Metal with 32-thread SIMD groups"
             );
-            Ok(Self {
+            let gpu = Self {
                 job,
                 goal: goal.clone(),
                 queue,
                 pipeline,
                 device,
                 group_size,
-            })
+            };
+            gpu.self_test()?;
+            Ok(gpu)
         })
+    }
+
+    // Exercise a nonzero high word and a low-byte carry. Even when a rare
+    // goal has no hits, every address must agree with independent Keccak.
+    fn self_test(&self) -> Result<()> {
+        let batch = Batch::new(0xa5c3_0f69_0123_45f0, 32);
+        let stream = self.stream();
+        let pending = stream.dispatch(batch, 0, true)?;
+        let actual = pending.read()?;
+        let mut expected: Option<Candidate> = None;
+        for i in 0..batch.len {
+            let counter = batch.start + u64::from(i);
+            let address = self.job.address(counter);
+            let mut padded = [0; 24];
+            padded[4..].copy_from_slice(&address);
+            let mut words = [0u32; 6];
+            for (pair, bytes) in words.chunks_exact_mut(2).zip(padded.chunks_exact(8)) {
+                pair.copy_from_slice(&shader::split(u64::from_le_bytes(
+                    bytes.try_into().unwrap(),
+                )));
+            }
+            words[0] >>= 16;
+            words[1] >>= 16;
+            // SAFETY: read() waited for completion. Audit dispatches allocate
+            // six additional initialized words per thread after the results.
+            let got = unsafe {
+                pending
+                    .output
+                    .contents()
+                    .cast::<u32>()
+                    .as_ptr()
+                    .add(result_words(&self.goal, batch) + 6 * i as usize)
+                    .cast::<[u32; 6]>()
+                    .read()
+            };
+            ensure!(got == words, "Metal self-test failed at counter {counter}");
+            let score = self.goal.score(&address);
+            if self.goal.matches(&address) && expected.is_none_or(|old| score > old.score) {
+                expected = Some(Candidate { counter, score });
+            }
+        }
+        ensure!(
+            actual == expected,
+            "Metal self-test expected {expected:?}, got {actual:?}"
+        );
+        Ok(())
     }
 
     pub fn name(&self) -> String {
@@ -102,19 +152,34 @@ fn offset_slots(goal: &Goal) -> usize {
     if goal.is_leading() { 41 } else { 1 }
 }
 
+fn result_words(goal: &Goal, batch: Batch) -> usize {
+    if goal.is_zeros() {
+        1 + 2 * (batch.len as usize).div_ceil(32)
+    } else {
+        offset_slots(goal)
+    }
+}
+
 impl Stream<'_> {
     pub fn submit(&self, batch: Batch, floor: u32) -> Result<Pending<'_>> {
+        self.dispatch(batch, floor, false)
+    }
+
+    fn dispatch(&self, batch: Batch, floor: u32, audit: bool) -> Result<Pending<'_>> {
         autoreleasepool(|_| {
+            let words = result_words(&self.gpu.goal, batch);
             let params = Params {
                 base: prepare(&self.gpu.job, batch.high()).map(shader::split),
                 start: batch.start as u32,
                 floor,
+                audit_offset: if audit { words as u32 } else { 0 },
+                reserved: 0,
             };
-            let (bytes, initial, clear) = if self.gpu.goal.is_zeros() {
-                (4 + 8 * (batch.len as usize).div_ceil(32), 0, 4)
+            let bytes = 4 * (words + if audit { 6 * batch.len as usize } else { 0 });
+            let (initial, clear) = if self.gpu.goal.is_zeros() {
+                (0, if audit { bytes } else { 4 })
             } else {
-                let bytes = 4 * offset_slots(&self.gpu.goal);
-                (bytes, 0xff, bytes)
+                (0xff, bytes)
             };
             let reuse = self.pool.borrow_mut().pop().filter(|b| b.length() >= bytes);
             let output = reuse
