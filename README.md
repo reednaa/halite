@@ -58,7 +58,7 @@ Each miner searched for the same CREATE2 prefix `deadbeefcafebabe` on an Apple M
 
 Vanity and 1miner run CPU and GPU searches separately. On OpenCL, 1miner reached 199.39 MH/s at 30 s and averaged 199.48 MH/s over 60 s.
 
-Adding ten CPU workers changed the 60-second Metal median by +36.2% for Halite and +39.2% for Saltmill.
+With ten CPU workers, combined throughput over 60 seconds was 36.2% higher than Metal alone for Halite and 39.2% higher for Saltmill.
 
 See [benchmark inputs, revisions and individual trials](BENCHMARKS.md).
 
@@ -121,7 +121,7 @@ See [EIP-1014](https://eips.ethereum.org/EIPS/eip-1014), [Foundry deterministic 
 
 ## Search modes
 
-Patterns accept 1–40 hex digits, optional `0x`, any letter case, and odd lengths. Inclusion checks every starting digit, including the second half of a byte. Use one row from the table with an init code or hash.
+`--prefix`, `--postfix` and `--contains` accept 1–40 hex digits. `--pattern` also accepts `?` as a single-digit wildcard. All four allow an optional `0x`, ignore case and accept odd lengths. `--contains` checks every starting digit, including the second half of a byte.
 
 | Goal | Options |
 | --- | --- |
@@ -138,11 +138,9 @@ Patterns accept 1–40 hex digits, optional `0x`, any letter case, and odd lengt
 | Longest zero run at the start of the address | `--most-leading-zeros` |
 | Stop at six or more zero bytes | `--stop-zeros 6` |
 
-Pattern searches stop on a match. In-flight batches finish so an earlier matching salt can still win. Ranking continues until stopped or a limit is reached. Use `--seconds 60` for active mining time or `--attempts 100000000` for an upper bound on the number of salts.
+By default, searches for a specific match stop at the first hit. In-flight batches finish so an earlier matching salt can still win. Ranking continues until stopped or a limit is reached. Use `--seconds 60` for active mining time or `--attempts 100000000` for an upper bound on the number of salts.
 
 ### Fixed patterns and alternatives
-
-**Migration** — Earlier versions accepted `--pattern` as an alias for `--contains`. Use `--contains` for substring searches. Existing checkpoints retain their original meaning.
 
 `--pattern` starts at the first address digit. Each `?` skips one digit. Omitted trailing digits are unrestricted. Quote patterns so your shell leaves the question marks intact.
 
@@ -165,23 +163,23 @@ Both ranking modes keep searching after the first prefix match. Use `--output re
 - `--most-zeros` ranks whole `00` bytes across the entire address, including the prefix. A longer run after the prefix only appears if it wins the byte ranking. You can add `--stop-zeros N` to stop at a byte target.
 - `--most-leading-zeros` counts consecutive zero hex digits starting immediately after the prefix. For example, `0xabc000f…` scores 3 with `--prefix abc`. Without a prefix, counting starts at the first address digit.
 
-Ranked JSON results include `zero_run_digits` in both modes. The `score` field holds the active ranking score. The existing `leading_zeros` field counts whole zero bytes from the address start.
+Ranked JSON results include `zero_run_digits` in both modes. The `score` field holds the active ranking score. The `leading_zeros` field counts whole zero bytes from the address start.
 
 ### How long should a search take?
 
-Estimated **mean** search times at 350 million salts/s assume independent, uniformly distributed addresses. There is still about a 37% chance of no match after one mean search time. These estimates exclude startup and batch completion.
+These **mean** search times assume 435 million salts/s, close to the combined M1 Pro prefix benchmark above. Actual rates vary by hardware and search mode. With independent, uniformly distributed addresses, there’s about a 37% chance of no match after one mean search time. Estimates exclude startup and batch completion.
 
 | Goal | Expected salts | Mean time |
 | --- | ---: | ---: |
-| `--prefix cafe --postfix beef` | 4.29 billion | 12 seconds |
-| `--prefix 0000000000` | 1.10 trillion | 52 minutes |
-| `--stop-zeros 6` anywhere | 7.61 billion | 22 seconds |
-| `--stop-zeros 7` anywhere | 972 billion | 46 minutes |
-| `--stop-zeros 8` anywhere | 153 trillion | 5 days |
+| `--prefix cafe --postfix beef` | 4.29 billion | 9.9 seconds |
+| `--prefix 0000000000` | 1.10 trillion | 42 minutes |
+| `--stop-zeros 6` anywhere | 7.61 billion | 17.5 seconds |
+| `--stop-zeros 7` anywhere | 972 billion | 37 minutes |
+| `--stop-zeros 8` anywhere | 153 trillion | 4.1 days |
 
 For fixed ends the expected work is 16 raised to the number of distinct constrained digits. With no prefix, each byte has probability 1/256 of being zero. The dashboard accounts for the required prefix, including an odd final digit, when estimating the chance of reaching a threshold or beating the current record. It also accounts for overlaps in inclusion searches.
 
-### How the score works
+### How `--most-zeros` scoring works
 
 An EVM address is **20 bytes** (40 hex digits). The salt and init-code hash are each 32 bytes. Count only complete, aligned `00` address bytes. Neither `0a` nor `a0` counts. Compare these fields in priority order.
 
@@ -192,13 +190,7 @@ An EVM address is **20 bytes** (40 hex digits). The salt and init-code hash are 
 
 A lower counter wins a complete tie. The integer score is `(total << 18) | (pairs << 10) | (ends << 5) | leading`. A single extra zero wins over any combination of tie-breakers.
 
-With each `0` denoting a whole zero byte and each `x` a nonzero byte, the test suite checks this order from best to worst.
-
-```text
-000000 > 0000xx > 00xx00 > 0x0x00 > 000xxx > xxx000 > 0xx0x0 > 00xxxx > 0xxxxx > xx0xxx
-```
-
-Metal counts zero bytes and skips candidates below the incumbent's total. Each 32-thread group sends its best qualifying count and a bit mask of **all ties**. The CPU recomputes the highest-count candidates in each batch and ranks them. A candidate tying the current zero count can still win on clustering or placement. Every new record is checked independently with a full Keccak-256 implementation.
+Halite independently verifies every new record with a full Keccak-256 calculation.
 
 ## Controls and saved results
 
@@ -208,11 +200,9 @@ At 80×24 or larger, the dashboard plots the exponential approximation to the wa
 
 Run `halite --mock` to preview the interactive dashboard with a looping 30-second synthetic session. It starts ten seconds in with populated charts. Mock mode skips miner setup, disables copying and writes no results. The example addresses and salts are unrelated.
 
-The three Braille sparklines track combined, CPU and GPU throughput on independent scales. A new record flashes mint for 400 ms, or gold when the zero-byte count increases. Highlighted digits stay mint.
+The combined, CPU and GPU throughput charts use independent scales. Use `--curve-style blended` for a shaded wait curve in true-color terminals. Braille is the default and is always used with `NO_COLOR`.
 
-The curve uses Braille dots by default (`--curve-style braille`). Pass `--curve-style blended` for a solid fill with a shaded edge in true-color terminals. Setting `NO_COLOR` switches the curve back to Braille.
-
-For ranked searches the curve tracks a strictly better score and restarts after the batch that improved the record. A fixed `--stop-zeros` target stays in place across improvements. Milestones show the mean wait and the chance of reaching each threshold over all salts tried this session. ◆ marks the current best. “Beats” compares the record with runs of the same session size, excluding ties. Resuming keeps the saved record and starts fresh work counters.
+In ranked searches, the curve resets after each improvement unless you set a fixed `--stop-zeros` target. Milestones show the mean wait and the chance of reaching each threshold this session. ◆ marks the current best. “Beats” compares the record with runs of the same size, excluding ties.
 
 | Key | Action |
 | --- | --- |
@@ -230,7 +220,7 @@ halite --init-code 0x00 --most-zeros --seconds 60 --checkpoint demo.json --outpu
 halite --resume demo.json --seconds 60 --output demo.jsonl
 ```
 
-Use a fresh filename for `--checkpoint`. The checkpoint saves the deployment, salt prefix, search mode, next safe counter and best result. It is updated on improvements, roughly every 10 seconds, and at clean exit. A crash may repeat a little work. Resumption keeps the best zero rank and continues searching for further matches in pattern mode. Pass new time, attempt, stop and output options when resuming.
+Use a fresh filename for `--checkpoint`. The checkpoint saves the deployment, salt prefix, search mode, next safe counter and best result. It is updated on improvements, roughly every 10 seconds, and at clean exit. A crash may repeat a little work. Resuming starts fresh session counters. Ranked searches keep the best result. Match searches continue looking for another hit. Pass new time, attempt, stop and output options when resuming.
 
 The miner searches a 24-byte prefix followed by an unsigned big-endian 64-bit counter. Ordinary runs randomize the prefix. Set `--start 0` for reproducibility or `--start 0x10000` to begin at another counter. An explicit start uses a zero prefix unless `--salt-prefix` is supplied. The latter accepts 0–24 bytes and pads on the right with zeros. The two backends share one allocator and receive distinct ranges.
 
@@ -242,19 +232,15 @@ See the [optimisation log](OPTIMISATIONS.md) for measured changes, rejected expe
 halite --benchmark --backend cpu --seconds 30 --no-tui
 halite --benchmark --backend gpu --seconds 30 --no-tui
 halite --benchmark --backend both --seconds 30 --no-tui
-halite --benchmark --backend both --seconds 720 --no-tui
-halite --benchmark --backend both --contains deadbeef --seconds 20 --no-tui
 ```
 
 `--backend auto` uses both devices when Metal is available and explains any CPU fallback. `--backend both` and `--backend gpu` require Metal. GPU mode still uses the host to submit work, rank ties and verify records.
 
 In auto and combined searches, CPU workers can begin while Metal compiles. Auto mode can finish before Metal is ready. Explicit `both` waits for successful initialization even if CPU workers already found a match. GPU-only runs and timed benchmarks wait for setup before starting the search clock.
 
-Before joining a search, the compiled Metal pipeline returns 32 sample addresses and its selected result for comparison with independent CPU calculations. This check runs outside the allocated search ranges and contributes no attempts. A failure disables Metal in auto mode and fails a required Metal run.
+If the Metal self-test fails, `auto` falls back to CPU. Explicit `gpu` and `both` runs fail.
 
 By default Halite uses all logical CPU cores and submits up to four Metal commands at a time. Each command searches up to 2,097,152 salts. Set `--threads 6` to leave more CPU capacity for other tasks. Try `--gpu-batch 1048576` for quicker stops. Smaller batches can reduce throughput. Compare settings on the same machine after it has warmed up.
-
-On Apple Silicon each CPU worker hashes eight salts per loop. It interleaves three pairs of NEON states using ARM SHA-3 instructions with two independent hashes in integer registers. Metal splits each 64-bit lane into even and odd bit planes. It rotates each plane by shifting a 64-bit word containing two copies of that plane. Both backends precompute the constant part of the first round and calculate only the required output lanes in the last round.
 
 ### Verification
 

@@ -30,6 +30,8 @@ Rates are in MH/s (millions of completed salts per second). Compare results with
 
 ## CPU hashing
 
+Both backends precompute the constant part of the first Keccak round and calculate only the required output lanes in the last round.
+
 - **Keep eight salts per loop.** Overlap three NEON pairs with two scalar Keccak states. The eight-salt kernel fills both halves of the last output vector and divides the CPU batch evenly. It beat five salts in all five combined trials at nominal thermal state. Combined rates ranged from 399.32 to 412.99.
 
   | Workload | Salts per trial | Five salts | Eight salts |
@@ -54,6 +56,8 @@ Rates are in MH/s (millions of completed salts per second). Compare results with
 - **Discard paired-only rescheduling.** Screened 38 schedules varying parity order, rotations, iota placement and constant loads. Best single-worker result was 14.04 vs 13.88. Reversed chi and early rho/chi fusion overwrote live values. Excluded both from timings.
 
 ## Metal hashing
+
+Before joining a search, the compiled Metal pipeline returns 32 sample addresses and its selected result for comparison with independent CPU calculations. This check runs outside the allocated search ranges and contributes no attempts. A failure disables Metal in `auto` mode and stops runs that require Metal.
 
 ### Rotation and loop length
 
@@ -132,7 +136,7 @@ Rates are in MH/s (millions of completed salts per second). Compare results with
 
 ## Ranking and result transfers
 
-- **Keep CPU tie-breaking for zero bytes.** Each GPU SIMD group returns its highest qualifying count and a bit mask of all ties. The host ranks clustering and placement only for the highest counts in the batch.
+- **Keep CPU tie-breaking for zero bytes.** Metal skips candidates below the current record’s zero-byte count. Each 32-thread SIMD group returns its highest qualifying count and a bit mask of all ties. The host ranks clustering and placement only for the highest counts in the batch.
 - **Keep one zero prefilter per CPU block.** A single horizontal reduction skips a block when even the combined zero count falls short. Replacing one reduction per pair improved the five-salt kernel from 17.22 to 17.30 with one worker and 137.65 to 139.78 with ten. Kept it for eight salts.
 - **Keep leading-zero minima for memory savings.** One atomic minimum offset per possible score cut the requested buffer from 1,048,580 to 164 bytes for a 2²²-salt dispatch. No speed gain. In five Metal trials of 2²⁹ salts, medians were 291.38 → 290.62 without a prefix, 287.26 → 286.63 with one digit and 291.82 → 291.03 with six. The unchanged most-zeros control measured 292.37 → 292.05. Fifteen single-dispatch trials were noisy (220.55 → 217.22 without a prefix).
 - **Original mode costs.** CPU and Metal respectively reached 103.67 and 295.55 for most zeros, 113.09 and 292.69 for leading digits, 115.28 and 292.51 for prefix plus zero bytes, and 113.15 and 293.17 for prefix plus leading digits. Fixed prefix, postfix and both ends ranged from 113.72 to 115.66 on CPU and 293.82 to 297.04 on Metal. CPU trials covered 2²⁷ salts and Metal trials 402,653,184.
