@@ -4,7 +4,7 @@ version=$1
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 binary=$2
 [[ "$("$binary" --version)" == "halite $version" ]]
-lipo -verify_arch arm64 "$binary"
+lipo "$binary" -verify_arch arm64
 mkdir -p target/dist
 archive="halite-$version-aarch64-apple-darwin.tar.gz"
 cp "$binary" target/dist/halite
