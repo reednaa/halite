@@ -11,7 +11,7 @@ pub use arm::Cpu;
 pub use portable::Cpu;
 #[cfg(not(all(target_arch = "aarch64", target_feature = "sha3")))]
 mod portable {
-    use crate::{Batch, Candidate, Goal, Job, Rank};
+    use crate::{Batch, Candidate, Goal, Job};
 
     pub struct Cpu {
         job: Job,
@@ -32,14 +32,13 @@ mod portable {
             for offset in 0..batch.len {
                 let counter = batch.start + u64::from(offset);
                 let address = self.job.address(counter);
-                if self.goal.is_zeros() {
-                    let score = Rank::of(&address).score();
-                    if score >= threshold {
-                        best = Some(Candidate { counter, score });
-                        threshold = score + 1;
-                    }
-                } else if self.goal.matches(&address) && best.is_none() {
-                    best = Some(Candidate { counter, score: 0 });
+                if self.goal.ranked_prefix() != Some("") && !self.goal.matches(&address) {
+                    continue;
+                }
+                let score = self.goal.score(&address);
+                if score >= threshold {
+                    best = Some(Candidate { counter, score });
+                    threshold = score + 1;
                 }
             }
             best

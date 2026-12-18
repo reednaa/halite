@@ -132,3 +132,54 @@ fn checkpoint_across_carry_matches_uninterrupted_search() {
     std::fs::remove_file(checkpoint).unwrap();
     std::fs::remove_dir(folder).unwrap();
 }
+
+#[test]
+fn prefix_ranking_resumes_and_verifies() {
+    for mode in ["--most-zeros", "--most-leading-zeros"] {
+        let path =
+            std::env::temp_dir().join(format!("halite-{}{mode}.checkpoint", std::process::id()));
+        let cp = path.to_str().unwrap();
+        let args = ["-i", "00", "--prefix", "0xA", mode, "--start", "0"];
+        let first = json(&[&args[..], &["--attempts", "50000", "--checkpoint", cp]].concat());
+        assert_eq!(first["attempts"], 50000);
+        let resumed = json(&["--resume", cp, "--attempts", "50001"]);
+        let full = json(&[&args[..], &["--attempts", "100001"]].concat());
+        let hit = &full["best"];
+        assert_eq!(resumed["best"]["salt"], hit["salt"]);
+        let addr = hit["address"].as_str().unwrap().to_lowercase();
+        assert!(addr.starts_with("0xa"));
+        let run = addr[3..].bytes().take_while(|&c| c == b'0').count();
+        assert_eq!(hit["zero_run_digits"], run);
+        if mode == "--most-leading-zeros" {
+            assert_eq!(hit["score"], run);
+        }
+        let verified = json(&[
+            "-i",
+            "00",
+            "--prefix",
+            "a",
+            mode,
+            "--salt",
+            hit["salt"].as_str().unwrap(),
+        ]);
+        assert_eq!(verified["matches"], true);
+        assert_eq!(verified["score"], hit["score"]);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn ranking_conflicts() {
+    for args in [
+        &["--most-zeros", "--most-leading-zeros"][..],
+        &["--most-leading-zeros", "--stop-zeros", "1"],
+        &["--most-leading-zeros", "--contains", "a"],
+        &["--most-zeros", "--postfix", "a"],
+    ] {
+        assert!(
+            !run(&[&["-i", "00", "--attempts", "1"][..], args].concat())
+                .status
+                .success()
+        );
+    }
+}

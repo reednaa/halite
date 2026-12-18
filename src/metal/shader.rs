@@ -40,8 +40,21 @@ fn test(f: &Filter) -> String {
 /// The Metal compiler can keep both halves of every lane in registers.
 pub(super) fn source(goal: &Goal) -> String {
     let mut select = String::new();
-    if goal.is_zeros() {
-        select.push_str(include_str!("count.metal"));
+    if let Some(prefix) = goal.ranked_prefix() {
+        if let Some(filter) = goal.filters().first() {
+            writeln!(select, "if ({}) {{", test(filter)).unwrap();
+        }
+        if goal.is_leading() {
+            leading(&mut select, prefix.len());
+        } else {
+            // Without a prefix the host can supply a zero-score fallback.
+            let minimum = u32::from(prefix.is_empty());
+            writeln!(select, "uint minimum = {minimum}u;").unwrap();
+            select.push_str(include_str!("count.metal"));
+        }
+        if !prefix.is_empty() {
+            select.push('}');
+        }
     } else {
         let checks = goal.filters().iter().map(test).collect::<Vec<_>>();
         // Offset 0 is the best. u32::MAX is the initial "no match" value.
@@ -60,6 +73,41 @@ pub(super) fn source(goal: &Goal) -> String {
         .replace("/* THETA */", &theta)
         .replace("/* RHO_PI_CHI */", &body)
         .replace("/* SELECT */", &select)
+}
+
+fn leading(code: &mut String, start: usize) {
+    // OR the bit planes, then swap the two 2-bit digits in each byte
+    // into display order. Each pair of trailing zero bits is one digit.
+    writeln!(code, "uint end = 40u;").unwrap();
+    for (name, base, limit) in [("x", 0, 8), ("y", 8, 24), ("z", 24, 40)] {
+        if start >= limit {
+            continue;
+        }
+        let offset = start.max(base);
+        let shift = 2 * (offset - base) + if base == 0 { 16 } else { 0 };
+        writeln!(
+            code,
+            "{{
+            uint v = {name}.x | {name}.y;
+            uint digits = (((v & 0x33333333u) << 2) | ((v & 0xccccccccu) >> 2)) >> {shift}u;
+            if (digits != 0u) end = min(end, {offset}u + ctz(digits)/2u);
+        }}"
+        )
+        .unwrap();
+    }
+    writeln!(code, "uint run = end - {start}u;").unwrap();
+    code.push_str(
+        "
+        if (run >= p.floor) {
+            uint top = simd_max(run);
+            uint first = simd_min(run == top ? tid : 0xffffffffu);
+            if (simd_is_first()) {
+                uint slot = atomic_fetch_add_explicit(out, 1u, memory_order_relaxed);
+                atomic_store_explicit(out + 1 + 2*slot, top, memory_order_relaxed);
+                atomic_store_explicit(out + 2 + 2*slot, first, memory_order_relaxed);
+            }
+        }",
+    );
 }
 
 fn neighbors(i: usize) -> [usize; 2] {

@@ -4,7 +4,7 @@
     uint b = zero_bytes(y.x | y.y);
     uint c = zero_bytes(z.x | z.y);
     uint total = popcount(a) + popcount(b) + popcount(c);
-    if (total >= max(1u, p.floor >> 18)) {
+    if (total >= max(minimum, p.floor >> 18)) {
         // Only the highest count within this SIMD group can win. A
         // position bitset retains all ties. One slot per group suffices.
         uint top = simd_max(total);

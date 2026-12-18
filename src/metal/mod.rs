@@ -22,7 +22,7 @@ struct Params {
 
 pub struct Gpu {
     job: Job,
-    zeros: bool,
+    goal: Goal,
     queue: Object<dyn MTLCommandQueue>,
     pipeline: Object<dyn MTLComputePipelineState>,
     device: Object<dyn MTLDevice>,
@@ -37,7 +37,7 @@ pub struct Stream<'a> {
 pub struct Pending<'a> {
     batch: Batch,
     floor: u32,
-    zeros: bool,
+    goal: &'a Goal,
     command: Object<dyn MTLCommandBuffer>,
     output: Object<dyn MTLBuffer>,
     job: Job,
@@ -74,7 +74,7 @@ impl Gpu {
             );
             Ok(Self {
                 job,
-                zeros: goal.is_zeros(),
+                goal: goal.clone(),
                 queue,
                 pipeline,
                 device,
@@ -102,7 +102,7 @@ impl Stream<'_> {
                 start: batch.start as u32,
                 floor,
             };
-            let bytes = if self.gpu.zeros {
+            let bytes = if self.gpu.goal.is_ranked() {
                 4 + 8 * (batch.len as usize).div_ceil(32)
             } else {
                 4
@@ -133,7 +133,7 @@ impl Stream<'_> {
                     .contents()
                     .cast::<u8>()
                     .as_ptr()
-                    .write_bytes(if self.gpu.zeros { 0 } else { 0xff }, 4);
+                    .write_bytes(if self.gpu.goal.is_ranked() { 0 } else { 0xff }, 4);
                 encoder.setBytes_length_atIndex(
                     NonNull::from(&params).cast(),
                     size_of::<Params>(),
@@ -152,7 +152,7 @@ impl Stream<'_> {
                 pool: &self.pool,
                 batch,
                 floor,
-                zeros: self.gpu.zeros,
+                goal: &self.gpu.goal,
                 command,
                 output,
             })
@@ -176,7 +176,7 @@ impl Pending<'_> {
             );
             // SAFETY: shared storage is now idle and retained for this scope.
             // No other command can use this allocation.
-            if self.zeros {
+            if self.goal.is_ranked() {
                 return self.score_ties();
             }
             let offset = unsafe { self.output.contents().cast::<u32>().as_ptr().read() };
@@ -203,13 +203,30 @@ impl Pending<'_> {
             "invalid Metal candidate count"
         );
         if len == 0 {
-            return Ok((self.floor == 0).then_some(Candidate {
+            return Ok((self.floor == 0
+                && self.goal.is_zeros()
+                && self.goal.ranked_prefix() == Some(""))
+            .then_some(Candidate {
                 counter: self.batch.start,
                 score: 0,
             }));
         }
         // SAFETY: each SIMD group produced one two-word record at most.
         let groups = unsafe { std::slice::from_raw_parts(ptr.add(1).cast::<[u32; 2]>(), len) };
+        if self.goal.is_leading() {
+            let &[score, offset] = groups
+                .iter()
+                .max_by_key(|g| (g[0], std::cmp::Reverse(g[1])))
+                .unwrap();
+            ensure!(
+                offset < self.batch.len && score >= self.floor,
+                "invalid Metal run result"
+            );
+            return Ok(Some(Candidate {
+                counter: self.batch.start + u64::from(offset),
+                score,
+            }));
+        }
         let max = groups.iter().map(|g| g[0] >> 27).max().unwrap();
         let mut best: Option<Candidate> = None;
         for &[packed, mut bits] in groups {

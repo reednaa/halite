@@ -131,9 +131,9 @@ impl Progress {
     /// A record beats another by rank, then by smaller salt. For pattern
     /// searches all matches tie. This makes finite searches deterministic
     /// even when the GPU finishes later than higher-numbered CPU work.
-    fn improves(&self, c: Candidate, ranked: bool) -> bool {
+    fn improves(&self, c: Candidate, goal: &Goal) -> bool {
         self.best.is_none_or(|r| {
-            let prev = if ranked { r.rank.score() } else { 0 };
+            let prev = goal.score(&r.address);
             (c.score, std::cmp::Reverse(c.counter)) > (prev, std::cmp::Reverse(r.counter))
         })
     }
@@ -264,12 +264,12 @@ impl Miner {
                 c.counter >= batch.start && c.counter - batch.start < u64::from(batch.len),
                 "worker returned an out-of-range salt"
             );
-            if state.improves(c, self.goal.is_zeros()) {
+            if state.improves(c, &self.goal) {
                 let record = self.record(c.counter, device)?;
-                if self.goal.is_zeros() {
+                if self.goal.is_ranked() {
                     ensure!(
-                        record.rank.score() == c.score,
-                        "{device:?} counter {} failed independent zero-byte verification",
+                        self.goal.score(&record.address) == c.score,
+                        "{device:?} counter {} failed independent rank verification",
                         c.counter
                     );
                 }
@@ -307,7 +307,10 @@ impl Miner {
             observe(Event::Finished, &state)?;
             return Ok(state);
         }
-        let work = Work::new(&limits, state.best.map_or(0, |r| r.rank.score()));
+        let work = Work::new(
+            &limits,
+            state.best.map_or(0, |r| self.goal.score(&r.address)),
+        );
         thread::scope(|scope| -> Result<()> {
             let (tx, rx) = mpsc::sync_channel((self.threads + 2) * 4);
             let _cleanup = Shutdown(&work);
@@ -343,7 +346,7 @@ impl Miner {
                         if self.finish_batch(result?, &mut state, &work)? {
                             let hit = state.best.unwrap();
                             if !limits.benchmark
-                                && (!self.goal.is_zeros()
+                                && (!self.goal.is_ranked()
                                     || limits.stop_zeros.is_some_and(|n| hit.rank.total >= n))
                             {
                                 state.reason = Some(Reason::Matched);

@@ -71,7 +71,7 @@ impl Plan {
                         && goal.matches(&address),
                     "checkpoint result does not match the deployment and search"
                 );
-                if goal.is_zeros() {
+                if goal.is_ranked() {
                     limits.incumbent = Some(counter);
                 }
             }
@@ -113,7 +113,11 @@ impl Plan {
                 address: checksum(&r.address),
                 salt: format!("0x{}", hex::encode(self.job.salt(r.counter))),
                 zero_bytes: r.rank.total,
-                score: r.rank.score(),
+                score: if self.goal.is_leading() {
+                    self.goal.zero_run(&r.address)
+                } else {
+                    r.rank.score()
+                },
             }),
         };
         let mut bytes = serde_json::to_vec_pretty(&saved)?;

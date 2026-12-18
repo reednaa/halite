@@ -78,7 +78,7 @@ impl Dashboard {
         }
         let chance = plan.goal.probability();
         // Warm up the score distribution before the mining timer starts.
-        if chance.is_none() {
+        if plan.goal.is_zeros() && plan.goal.ranked_prefix() == Some("") {
             let _ = odds::at_least(1);
         }
         let screen = Screen::enter()?;
@@ -323,7 +323,7 @@ impl View {
             0,
             8,
             Muted,
-            if plan.goal.is_zeros() {
+            if plan.goal.is_ranked() {
                 "BEST RANK"
             } else {
                 "MATCH"
@@ -340,7 +340,7 @@ impl View {
                 Text,
                 &format!("0x{}", hex::encode(plan.job.salt(hit.counter))),
             );
-            f.put(0, 11, Gold, &rank_line(hit.rank));
+            f.put(0, 11, Gold, &rank_line(&plan.goal, &hit.address));
         } else {
             f.put(0, 9, Muted, "Searching…");
             if let Some(limit) = plan.limits.attempts {
@@ -354,6 +354,26 @@ impl View {
         }
         let probability = if let Some(chance) = self.chance {
             stats::odds("Match", chance, now)
+        } else if plan.goal.is_leading() {
+            let prefix = plan.goal.ranked_prefix().unwrap().len();
+            let digits = prefix
+                + p.best
+                    .map_or(0, |r| plan.goal.zero_run(&r.address) as usize + 1);
+            if digits > 40 {
+                "Longest possible run".into()
+            } else {
+                stats::odds(
+                    if p.best.is_some() {
+                        "Longer run"
+                    } else {
+                        "Prefix"
+                    },
+                    16f64.powi(-(digits as i32)),
+                    now,
+                )
+            }
+        } else if let Some(prefix) = plan.goal.ranked_prefix().filter(|s| !s.is_empty()) {
+            stats::odds("Prefix", 16f64.powi(-(prefix.len() as i32)), now)
         } else if let Some(target) = plan.limits.stop_zeros {
             stats::odds("Target", odds::at_least(target), now)
         } else {
@@ -378,13 +398,26 @@ impl View {
             );
             if bottom > 16 {
                 f.put(0, 14, Muted, "RECENT RECORDS");
-                f.right(14, Muted, "ZERO BYTES");
+                f.right(
+                    14,
+                    Muted,
+                    if plan.goal.is_leading() {
+                        "RUN DIGITS"
+                    } else {
+                        "ZERO BYTES"
+                    },
+                );
                 for (i, (when, hit)) in self.records.iter().take(bottom - 16).enumerate() {
                     let y = 15 + i;
                     f.put(0, y, Muted, &elapsed(when.as_secs()));
                     f.put(10, y, Blue, device(hit.device));
                     address(f, 15, y, plan, &hit.address);
-                    f.right(y, Text, &hit.rank.total.to_string());
+                    let count = if plan.goal.is_leading() {
+                        plan.goal.zero_run(&hit.address)
+                    } else {
+                        u32::from(hit.rank.total)
+                    };
+                    f.right(y, Text, &count.to_string());
                 }
                 f.rule(bottom - 1);
             }

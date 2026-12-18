@@ -70,9 +70,21 @@ Patterns accept 1–40 hex digits, optional `0x`, any letter case, and odd lengt
 | Both ends | `--prefix 000 --postfix 777` |
 | Anywhere | `--contains deadbeef` or `--pattern deadbeef` |
 | Best zero-byte rank, the default | `--most-zeros` |
+| Best zero-byte rank among addresses starting with b17c01 | `--prefix b17c01 --most-zeros` |
+| Longest zero run immediately after b17c01 | `--prefix b17c01 --most-leading-zeros` |
+| Longest zero run at the start of the address | `--most-leading-zeros` |
 | Stop at six or more zero bytes | `--stop-zeros 6` |
 
 Pattern searches stop on a match. In-flight batches finish so an earlier matching salt can still win. Ranking continues until stopped or a limit is reached. Use `--seconds 60` for active mining time or `--attempts 100000000` for an upper bound on the number of salts.
+
+### Ranking prefix matches
+
+Both ranking modes keep searching after the first prefix match. Use `--output records.jsonl` to save improvements and `--checkpoint run.json` to resume later. A lower salt counter wins equal scores.
+
+- `--most-zeros` ranks whole `00` bytes across the entire address, including the prefix. A longer run after the prefix only appears if it wins the byte ranking. You can add `--stop-zeros N` to stop at a byte target.
+- `--most-leading-zeros` counts consecutive zero hex digits starting immediately after the prefix. For example, `0xabc000f…` scores 3 with `--prefix abc`. Without a prefix, counting starts at the first address digit.
+
+Ranked JSON results include `zero_run_digits` in both modes. The `score` field holds the active ranking score. The existing `leading_zeros` field counts whole zero bytes from the address start.
 
 ### How long should a search take?
 

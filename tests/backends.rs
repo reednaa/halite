@@ -288,3 +288,72 @@ fn invalid_range_and_satisfied_incumbent() {
     assert_eq!(p.total(), 0);
     assert_eq!(p.reason, Some(Reason::Matched));
 }
+
+fn ranked_matrix(gpu: bool) {
+    let job = custom();
+    let text = hex::encode(job.address(128));
+    for n in [0, 1, 2, 7, 8, 9, 23, 24, 25, 39, 40] {
+        let prefix = (n > 0).then_some(&text[..n]);
+        for leading in [false, true] {
+            let goal = if leading {
+                Goal::most_leading_zeros(prefix)
+            } else {
+                Goal::most_zeros(prefix)
+            }
+            .unwrap();
+            let cpu = Cpu::new(job, &goal);
+            #[cfg(target_os = "macos")]
+            let device = gpu.then(|| halite::metal::Gpu::new(job, &goal).unwrap());
+            for len in [1, 128, 129, 32769] {
+                let batch = Batch::new(0, len);
+                let expected = (0..u64::from(len))
+                    .filter_map(|counter| {
+                        let addr = job.address(counter);
+                        let s = hex::encode(addr);
+                        if !s.starts_with(&text[..n]) {
+                            return None;
+                        }
+                        let score = if leading {
+                            s[n..].bytes().take_while(|&c| c == b'0').count() as u32
+                        } else {
+                            Rank::of(&addr).score()
+                        };
+                        Some(Candidate { counter, score })
+                    })
+                    .max_by_key(|c| (c.score, std::cmp::Reverse(c.counter)));
+                let score = expected.map_or(0, |c| c.score);
+                for floor in [0, score, score + 1] {
+                    let answer = expected.filter(|c| c.score >= floor);
+                    assert_eq!(cpu.search(batch, floor), answer, "CPU {goal} {len}");
+                    if gpu {
+                        #[cfg(target_os = "macos")]
+                        assert_eq!(
+                            device
+                                .as_ref()
+                                .unwrap()
+                                .stream()
+                                .submit(batch, floor)
+                                .unwrap()
+                                .wait()
+                                .unwrap(),
+                            answer,
+                            "GPU {goal} {len}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ranked_cpu() {
+    ranked_matrix(false);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a visible Metal device"]
+fn ranked_metal() {
+    ranked_matrix(true);
+}

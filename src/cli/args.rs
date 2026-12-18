@@ -68,7 +68,7 @@ pub struct Cli {
     #[command(flatten)]
     pub target: Target,
     /// Stop when an address has at least this many zero bytes.
-    #[arg(long,value_name="N",value_parser=clap::value_parser!(u8).range(1..=20),help_heading="Search",conflicts_with_all=["prefix","postfix","contains","benchmark"])]
+    #[arg(long,value_name="N",value_parser=clap::value_parser!(u8).range(1..=20),help_heading="Search",conflicts_with_all=["postfix","contains","benchmark","most_leading_zeros"])]
     pub stop_zeros: Option<u8>,
     /// Fixed first 0..24 salt bytes, right-padded with zeros. Default is random.
     #[arg(long, alias = "caller", value_name = "HEX", help_heading = "Search")]
@@ -109,7 +109,7 @@ pub struct Cli {
     pub checkpoint: Option<PathBuf>,
     /// Resume a checkpoint and keep updating it. Limits apply to this session.
     #[arg(long,value_name="FILE",help_heading="Output",
-        conflicts_with_all=["input","deployer","prefix","postfix","contains","most_zeros","start","salt_prefix"])]
+        conflicts_with_all=["input","deployer","prefix","postfix","contains","most_zeros","most_leading_zeros","start","salt_prefix"])]
     pub resume: Option<PathBuf>,
     /// Disable the interactive display.
     #[arg(long, help_heading = "Output")]
@@ -145,20 +145,32 @@ pub struct Target {
     #[arg(short='m',long,visible_alias="pattern",value_name="HEX",conflicts_with_all=["prefix","postfix"],help_heading="Search")]
     pub contains: Option<String>,
     /// Rank by whole 00 bytes, connected pairs, edge zeros, then leading zeros (default).
-    #[arg(long,alias="zeros",conflicts_with_all=["prefix","postfix","contains"],help_heading="Search")]
+    #[arg(long,alias="zeros",conflicts_with_all=["postfix","contains","most_leading_zeros"],help_heading="Search")]
     pub most_zeros: bool,
+    /// Maximize consecutive zero hex digits after --prefix, or from the address start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long, conflicts_with_all=["postfix","contains"],help_heading="Search")]
+    pub most_leading_zeros: bool,
 }
 
 impl Target {
     pub fn goal(&self) -> Result<Goal> {
-        if self.prefix.is_some() || self.postfix.is_some() {
+        if self.most_zeros || self.most_leading_zeros {
             ensure!(
-                !self.most_zeros && self.contains.is_none(),
-                "incompatible pattern settings"
+                self.postfix.is_none()
+                    && self.contains.is_none()
+                    && !(self.most_zeros && self.most_leading_zeros),
+                "incompatible ranking settings"
             );
+            if self.most_leading_zeros {
+                Goal::most_leading_zeros(self.prefix.as_deref())
+            } else {
+                Goal::most_zeros(self.prefix.as_deref())
+            }
+        } else if self.prefix.is_some() || self.postfix.is_some() {
+            ensure!(self.contains.is_none(), "incompatible pattern settings");
             Goal::ends(self.prefix.as_deref(), self.postfix.as_deref())
         } else if let Some(s) = &self.contains {
-            ensure!(!self.most_zeros, "incompatible pattern settings");
             Goal::contains(s)
         } else {
             Ok(Goal::default())

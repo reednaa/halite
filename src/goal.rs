@@ -2,17 +2,13 @@ use crate::Address;
 use anyhow::{Result, ensure};
 use std::fmt;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Goal(Kind);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
-    #[default]
-    Zeros,
-    Ends {
-        prefix: String,
-        postfix: String,
-    },
+    Ranked { prefix: String, leading: bool },
+    Ends { prefix: String, postfix: String },
     Contains(String),
 }
 
@@ -58,7 +54,69 @@ fn normalized(text: &str) -> Result<String> {
     Ok(text.to_ascii_lowercase())
 }
 
+impl Default for Goal {
+    fn default() -> Self {
+        Self(Kind::Ranked {
+            prefix: String::new(),
+            leading: false,
+        })
+    }
+}
+
 impl Goal {
+    pub fn most_zeros(prefix: Option<&str>) -> Result<Self> {
+        Self::ranked(prefix, false)
+    }
+
+    pub fn most_leading_zeros(prefix: Option<&str>) -> Result<Self> {
+        Self::ranked(prefix, true)
+    }
+
+    fn ranked(prefix: Option<&str>, leading: bool) -> Result<Self> {
+        let prefix = prefix.map(normalized).transpose()?.unwrap_or_default();
+        Ok(Self(Kind::Ranked { prefix, leading }))
+    }
+
+    pub fn ranked_prefix(&self) -> Option<&str> {
+        match &self.0 {
+            Kind::Ranked { prefix, .. } => Some(prefix),
+            _ => None,
+        }
+    }
+
+    pub fn is_ranked(&self) -> bool {
+        self.ranked_prefix().is_some()
+    }
+
+    pub fn is_leading(&self) -> bool {
+        matches!(self.0, Kind::Ranked { leading: true, .. })
+    }
+
+    /// Count consecutive hex zeros immediately after the required prefix.
+    pub fn zero_run(&self, address: &Address) -> u32 {
+        let start = self.ranked_prefix().unwrap_or_default().len();
+        (start..40)
+            .take_while(|&i| {
+                let byte = address[i / 2];
+                if i % 2 == 0 {
+                    byte >> 4 == 0
+                } else {
+                    byte & 15 == 0
+                }
+            })
+            .count() as u32
+    }
+
+    pub fn score(&self, address: &Address) -> u32 {
+        if self.is_leading() {
+            self.zero_run(address)
+        } else if self.is_zeros() {
+            crate::Rank::of(address).score()
+        } else {
+            0
+        }
+    }
+
     pub fn ends(prefix: Option<&str>, postfix: Option<&str>) -> Result<Self> {
         ensure!(
             prefix.is_some() || postfix.is_some(),
@@ -78,13 +136,13 @@ impl Goal {
     }
 
     pub fn is_zeros(&self) -> bool {
-        matches!(&self.0, Kind::Zeros)
+        matches!(&self.0, Kind::Ranked { leading: false, .. })
     }
 
     /// Per-salt probability of a pattern hit. Ranking has no fixed target.
     pub fn probability(&self) -> Option<f64> {
         match &self.0 {
-            Kind::Zeros => None,
+            Kind::Ranked { .. } => None,
             Kind::Ends { prefix, postfix } => {
                 Some(16f64.powi(-((prefix.len() + postfix.len()).min(40) as i32)))
             }
@@ -96,7 +154,12 @@ impl Goal {
     pub fn highlights(&self, address: &Address) -> [bool; 40] {
         let mut out = [false; 40];
         match &self.0 {
-            Kind::Zeros => {
+            Kind::Ranked { prefix, leading } => {
+                out[..prefix.len()].fill(true);
+                if *leading {
+                    out[prefix.len()..prefix.len() + self.zero_run(address) as usize].fill(true);
+                    return out;
+                }
                 for (i, &v) in address.iter().enumerate() {
                     if v == 0 {
                         out[2 * i..2 * i + 2].fill(true);
@@ -122,7 +185,7 @@ impl Goal {
     pub fn matches(&self, address: &Address) -> bool {
         let text = hex::encode(address);
         match &self.0 {
-            Kind::Zeros => true,
+            Kind::Ranked { prefix, .. } => text.starts_with(prefix),
             Kind::Ends { prefix, postfix } => text.starts_with(prefix) && text.ends_with(postfix),
             Kind::Contains(pattern) => text.contains(pattern),
         }
@@ -144,7 +207,14 @@ impl Goal {
 
     pub(crate) fn filters(&self) -> Vec<Filter> {
         match &self.0 {
-            Kind::Zeros => vec![],
+            Kind::Ranked { prefix, .. } => {
+                if prefix.is_empty() {
+                    return vec![];
+                }
+                let mut f = Filter::default();
+                f.put(0, prefix).unwrap();
+                vec![f]
+            }
             Kind::Ends { prefix, postfix } => {
                 let mut f = Filter::default();
                 f.put(0, prefix).unwrap();
@@ -165,7 +235,16 @@ impl Goal {
 impl fmt::Display for Goal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
-            Kind::Zeros => write!(f, "most zero bytes"),
+            Kind::Ranked { prefix, leading } => {
+                if !prefix.is_empty() {
+                    write!(f, "prefix {prefix} + ")?;
+                }
+                f.write_str(if *leading {
+                    "most leading zero digits"
+                } else {
+                    "most zero bytes"
+                })
+            }
             Kind::Contains(pattern) => write!(f, "contains {pattern}"),
             Kind::Ends { prefix, postfix } => {
                 if postfix.is_empty() {

@@ -1,4 +1,4 @@
-use crate::{Address, Batch, Candidate, Goal, Job, Rank, goal::Filter, keccak::prepare};
+use crate::{Address, Batch, Candidate, Goal, Job, goal::Filter, keccak::prepare};
 
 use super::neon;
 
@@ -17,6 +17,7 @@ fn hashes(base: &neon::Base, low: u32) -> [[u64; 3]; 2] {
 
 pub struct Cpu {
     job: Job,
+    goal: Goal,
     filters: Vec<Filter>,
     contains: Option<[u16; 2]>,
 }
@@ -25,6 +26,7 @@ impl Cpu {
     pub fn new(job: Job, goal: &Goal) -> Self {
         Self {
             job,
+            goal: goal.clone(),
             filters: goal.filters(),
             contains: goal.contains_words(),
         }
@@ -34,7 +36,7 @@ impl Cpu {
         let base = neon::Base::new(prepare(&self.job, batch.high()));
         let mut best = None;
         let mut threshold = floor;
-        if self.filters.is_empty() && floor == 0 {
+        if self.filters.is_empty() && self.goal.is_zeros() && floor == 0 {
             best = Some(Candidate {
                 counter: batch.start,
                 score: 0,
@@ -43,7 +45,7 @@ impl Cpu {
         }
         for i in (0..batch.len).step_by(2) {
             let pair = neon::hash_pair(&base, batch.start as u32 + i);
-            if self.filters.is_empty() {
+            if self.filters.is_empty() && self.goal.is_zeros() {
                 if neon::zeros(pair) < ((threshold >> 18) as u8).max(1) {
                     continue;
                 }
@@ -59,18 +61,21 @@ impl Cpu {
                     break;
                 }
                 let counter = batch.start + u64::from(offset);
-                if self.filters.is_empty() {
-                    let score = Rank::of(&address(lanes)).score();
+                if !self.filters.is_empty()
+                    && !self
+                        .filters
+                        .iter()
+                        .any(|f| (0..3).all(|i| lanes[i] & f.mask[i] == f.value[i]))
+                {
+                    continue;
+                }
+                if self.goal.is_ranked() {
+                    let score = self.goal.score(&address(lanes));
                     if score >= threshold {
                         best = Some(Candidate { counter, score });
                         threshold = score + 1;
                     }
-                } else if self
-                    .filters
-                    .iter()
-                    .any(|f| (0..3).all(|i| lanes[i] & f.mask[i] == f.value[i]))
-                    && best.is_none()
-                {
+                } else if best.is_none() {
                     best = Some(Candidate { counter, score: 0 });
                 }
             }

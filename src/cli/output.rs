@@ -33,7 +33,18 @@ pub fn device(source: Device) -> &'static str {
     }
 }
 
-pub fn rank_line(r: Rank) -> String {
+pub fn rank_line(goal: &Goal, addr: &Address) -> String {
+    if goal.is_leading() {
+        let n = goal.zero_run(addr);
+        let unit = if n == 1 { "digit" } else { "digits" };
+        let location = if goal.ranked_prefix() == Some("") {
+            "at address start"
+        } else {
+            "after prefix"
+        };
+        return format!("{n} zero {unit} {location}");
+    }
+    let r = Rank::of(addr);
     let bytes = |n: u8| if n == 1 { "byte" } else { "bytes" };
     let pairs = if r.pairs == 1 { "pair" } else { "pairs" };
     format!(
@@ -93,9 +104,9 @@ pub fn grouped(n: u128) -> String {
     s
 }
 
-fn details(addr: &Address, salt: &Salt) -> Value {
+fn details(addr: &Address, salt: &Salt, goal: &Goal) -> Value {
     let rank = Rank::of(addr);
-    json!({
+    let mut data = json!({
         "address":checksum(addr),
         "salt":format!("0x{}",hex::encode(salt)),
         "zero_bytes":rank.total,
@@ -103,13 +114,18 @@ fn details(addr: &Address, salt: &Salt) -> Value {
         "leading_zeros":rank.leading,
         "trailing_zeros":addr.iter().rev().take_while(|&&x|x==0).count(),
         "score":rank.score(),
-    })
+    });
+    if goal.is_ranked() {
+        data["zero_run_digits"] = json!(goal.zero_run(addr));
+        data["score"] = json!(goal.score(addr));
+    }
+    data
 }
 
 pub fn report(plan: &Plan, miner: &Miner, state: &Progress) -> Value {
     let job = plan.job;
     let best = state.best.map(|r| {
-        let mut data = details(&r.address, &job.salt(r.counter));
+        let mut data = details(&r.address, &job.salt(r.counter), &plan.goal);
         data["counter"] = json!(r.counter);
         data["device"] = json!(device(r.device));
         data
@@ -161,7 +177,7 @@ fn verify_command(deployment: &Deployment, salt: &Salt) -> String {
 pub fn verify(deployment: Deployment, salt: Salt, goal: &Goal, json: bool) -> Result<()> {
     let a = deployment.address(&salt);
     if json {
-        let mut data = details(&a, &salt);
+        let mut data = details(&a, &salt, goal);
         data["deployer"] = json!(checksum(&deployment.deployer));
         data["init_code_hash"] = json!(format!("0x{}", hex::encode(deployment.init_code_hash)));
         data["matches"] = json!(goal.matches(&a));
@@ -169,8 +185,8 @@ pub fn verify(deployment: Deployment, salt: Salt, goal: &Goal, json: bool) -> Re
     } else {
         println!("Address   {}", checksum(&a));
         println!("Salt      0x{}", hex::encode(salt));
-        println!("Rank      {}", rank_line(Rank::of(&a)));
-        if !goal.is_zeros() {
+        println!("Rank      {}", rank_line(goal, &a));
+        if goal.ranked_prefix() != Some("") {
             println!("Match     {} ({goal})", goal.matches(&a));
         }
         println!("Verify    {}", verify_command(&deployment, &salt));
@@ -210,8 +226,8 @@ pub fn summary(plan: &Plan, miner: &Miner, state: &Progress, json: bool) -> Resu
         let salt = plan.job.salt(hit.counter);
         println!("Address   {}", checksum(&hit.address));
         println!("Salt      0x{}", hex::encode(salt));
-        if plan.goal.is_zeros() {
-            println!("Rank      {}", rank_line(hit.rank));
+        if plan.goal.is_ranked() {
+            println!("Rank      {}", rank_line(&plan.goal, &hit.address));
         }
         println!("Verify    {}", verify_command(&plan.job.deployment, &salt));
     } else {
