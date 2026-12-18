@@ -123,6 +123,10 @@ Metal counts zero bytes and skips candidates below the incumbent's total. Each 3
 
 The interactive dashboard opens when stdin, stdout and stderr are terminals. It shows live CPU and GPU throughput, elapsed time, total salts, thermal state, the current record, recent improvements and odds. Rates in MH/s are millions of salts per second.
 
+At 80×24 or larger, the dashboard plots the exponential approximation to the wait for a hit. The marker tracks salts searched in units of expected work. After five means it stays at the right edge. The percentage shows how many equivalent runs would have hit by now. Each new salt still has the same chance of success. P50, P90 and P99 are total search times at the current smoothed rate. The mean also estimates the remaining wait at that rate.
+
+For ranked searches the curve tracks a strictly better score and restarts after the batch that improved the record. A fixed `--stop-zeros` target stays in place across improvements. Milestones show the mean wait and the chance of reaching each threshold over all salts tried this session. ◆ marks the current best. “Beats” compares the record with runs of the same session size, excluding ties. Resuming keeps the saved record and starts fresh work counters.
+
 | Key | Action |
 | --- | --- |
 | Space or P | Pause or resume |

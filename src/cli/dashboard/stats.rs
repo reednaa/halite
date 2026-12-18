@@ -60,8 +60,11 @@ fn compact(n: f64) -> String {
 }
 
 fn mean_time(t: f64) -> String {
+    if t < 0.001 {
+        return "<1ms".into();
+    }
     if t < 1. {
-        return "<1s".into();
+        return format!("{:.1}ms", t * 1000.);
     }
     if t < 86400. {
         return elapsed(t.round() as u64);
@@ -74,7 +77,12 @@ fn mean_time(t: f64) -> String {
 
 pub(super) fn odds(title: &str, p: f64, rate: f64) -> String {
     if p == 0. {
-        return "Maximum possible rank".into();
+        return if title == "Target" {
+            "Target impossible with this prefix"
+        } else {
+            "Maximum possible rank"
+        }
+        .into();
     }
     let trials = 1. / p;
     let mut label = format!("{title}   1 in {}", compact(trials));
