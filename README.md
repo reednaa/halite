@@ -17,8 +17,7 @@ cargo install halite --locked
 brew install reednaa/tap/halite
 ```
 
-Set `miner=halite` for the examples below. Try `halite --help` or
-`halite --benchmark --backend both --seconds 30`.
+Try `halite --help` or `halite --benchmark --backend both --seconds 30`.
 
 ## Use the Rust library
 
@@ -46,13 +45,13 @@ for attempt limits, timeouts, custom salt prefixes and progress callbacks.
 
 ## Build from source
 
-Run from the repository root.
+From the repository root, build Halite and add it to your current shell's `PATH`.
 
 ```sh
 cargo build --release --locked
-miner="$PWD/target/release/halite"
-"$miner" --help
-"$miner" --benchmark --backend both --seconds 30
+export PATH="$PWD/target/release:$PATH"
+halite --help
+halite --benchmark --backend both --seconds 30
 ```
 
 The benchmark uses one byte of demo init code (`0x00`), a zero salt prefix and counter 0 unless overridden. It searches real salts and keeps going after a match. The default duration is 15 seconds if you give no limit. Timing excludes pipeline compilation and includes finishing submitted batches.
@@ -60,20 +59,20 @@ The benchmark uses one byte of demo init code (`0x00`), a zero salt prefix and c
 Try a reproducible search with sample bytecode.
 
 ```sh
-"$miner" --init-code 0x60006000f3 --start 0 --prefix cafe
+halite --init-code 0x60006000f3 --start 0 --prefix cafe
 ```
 
 The first match is `0xcAFEf4a6c673e5420e4232f5F31BbB5EC897EA54` at counter 8085. The salt is that number in big-endian bytes, padded to 32 bytes. These commands independently compute the same result.
 
 ```sh
 salt=0x0000000000000000000000000000000000000000000000000000000000001f95
-"$miner" --init-code 0x60006000f3 --salt "$salt" --prefix cafe
+halite --init-code 0x60006000f3 --salt "$salt" --prefix cafe
 cast create2 --init-code 0x60006000f3 --salt "$salt"
 ```
 
 ## Use your Foundry project
 
-Set `miner` as above before changing into the Foundry project. The default deployer is Foundry's deterministic deployment proxy, `0x4e59b44847b379578588920ca78fbf26c0b4956c`. Override it with `--deployer 0x...` if a different contract will execute CREATE2. The EOA sending the transaction can be a separate address.
+Run these commands from your Foundry project. The default deployer is Foundry's deterministic deployment proxy, `0x4e59b44847b379578588920ca78fbf26c0b4956c`. Override it with `--deployer 0x...` if a different contract will execute CREATE2. The EOA sending the transaction can be a separate address.
 
 Start with the **exact creation bytecode plus ABI-encoded constructor arguments** for the intended build. A different compiler configuration, library address, metadata setting or constructor value can change the result. Use the creation bytecode field `bytecode`. The already-deployed runtime code is a different input.
 
@@ -81,7 +80,7 @@ For a contract without constructor arguments, substitute your own contract ident
 
 ```sh
 code=$(forge inspect src/MyContract.sol:MyContract bytecode)
-"$miner" --init-code "$code" --prefix cafe --postfix 00
+halite --init-code "$code" --prefix cafe --postfix 00
 ```
 
 For a constructor taking an address and a uint256, append the ABI encoding without a selector. Replace the example values with the actual constructor arguments.
@@ -90,7 +89,7 @@ For a constructor taking an address and a uint256, append the ABI encoding witho
 args=$(cast abi-encode 'f(address,uint256)' 0x1111111111111111111111111111111111111111 42)
 init="${code}${args#0x}"
 hash=$(cast keccak "$init")
-"$miner" --init-code-hash "$hash" --most-zeros --checkpoint run.json --output records.jsonl
+halite --init-code-hash "$hash" --most-zeros --checkpoint run.json --output records.jsonl
 ```
 
 You can also use `--init-code-file init.hex` for a file containing the hex string, or `--init-code-file -` for stdin. Supply exactly one of the three input options. A hash is the 32-byte Ethereum Keccak-256 digest of the complete init code.
@@ -173,8 +172,8 @@ The interactive dashboard opens when stdin, stdout and stderr are terminals. It 
 Use `--no-tui` for text progress or `--json` for one final JSON object on stdout. In JSON, `best` is null if no match was found. Read `best.salt` as a hex string to preserve all 32 bytes. Add `--output records.jsonl` to append each verified improvement. The log and checkpoint must be different files.
 
 ```sh
-"$miner" --init-code 0x00 --most-zeros --seconds 60 --checkpoint demo.json --output demo.jsonl
-"$miner" --resume demo.json --seconds 60 --output demo.jsonl
+halite --init-code 0x00 --most-zeros --seconds 60 --checkpoint demo.json --output demo.jsonl
+halite --resume demo.json --seconds 60 --output demo.jsonl
 ```
 
 Use a fresh filename for `--checkpoint`. The checkpoint saves the deployment, salt prefix, search mode, next safe counter and best result. It is updated on improvements, roughly every 10 seconds, and at clean exit. A crash may repeat a little work. Resumption keeps the best zero rank and continues searching for further matches in pattern mode. Pass new time, attempt, stop and output options when resuming.
@@ -186,11 +185,11 @@ The miner searches a 24-byte prefix followed by an unsigned big-endian 64-bit co
 See the [optimisation log](OPTIMISATIONS.md) for measured changes, rejected experiments and pending tests.
 
 ```sh
-"$miner" --benchmark --backend cpu --seconds 30 --no-tui
-"$miner" --benchmark --backend gpu --seconds 30 --no-tui
-"$miner" --benchmark --backend both --seconds 30 --no-tui
-"$miner" --benchmark --backend both --seconds 720 --no-tui
-"$miner" --benchmark --backend both --contains deadbeef --seconds 20 --no-tui
+halite --benchmark --backend cpu --seconds 30 --no-tui
+halite --benchmark --backend gpu --seconds 30 --no-tui
+halite --benchmark --backend both --seconds 30 --no-tui
+halite --benchmark --backend both --seconds 720 --no-tui
+halite --benchmark --backend both --contains deadbeef --seconds 20 --no-tui
 ```
 
 `--backend auto` uses both devices when Metal is available and explains any CPU fallback. `--backend both` and `--backend gpu` require Metal. GPU mode still uses the host to submit work, rank ties and verify records.
