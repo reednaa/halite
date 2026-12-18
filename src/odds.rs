@@ -94,6 +94,9 @@ impl ZeroOdds {
             tail += *p;
             *p = prefix_chance * tail.min(1.);
         }
+        // Every matching address reaches the lowest possible score.
+        // Avoid rounding drift when the chart shows the prefix alone.
+        *mass.first_entry().unwrap().get_mut() = prefix_chance;
         Self(mass.into_iter().collect())
     }
 
@@ -105,7 +108,8 @@ impl ZeroOdds {
         self.tail(rank.score() + 1)
     }
 
-    fn tail(&self, min_score: u32) -> f64 {
+    /// Probability of matching the prefix and reaching at least this score.
+    pub fn tail(&self, min_score: u32) -> f64 {
         self.0
             .get(self.0.partition_point(|&(s, _)| s < min_score))
             .map_or(0., |x| x.1)
@@ -130,6 +134,19 @@ pub fn better(rank: Rank) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prefix_layouts() {
+        let prefix = "a".repeat(38);
+        let mass = 16f64.powi(-38);
+        for (suffix, zero) in [("", mass / 256.), ("0", mass / 256.), ("1", 0.)] {
+            let odds = ZeroOdds::new(&format!("{prefix}{suffix}"));
+            assert_eq!(odds.at_least(1), zero);
+            assert_eq!(odds.tail(Rank::from_mask(1 << 19).score() + 1), 0.);
+        }
+        let all = ZeroOdds::new(&"0".repeat(40));
+        assert_eq!(all.at_least(20), 2f64.powi(-160));
+    }
+
     #[test]
     fn exact_inclusion() {
         let one = 1. - (15. / 16f64).powi(40);
@@ -170,6 +187,7 @@ mod tests {
             for (&rank, &count) in scores.iter().rev() {
                 assert_eq!(odds.better(rank), chance(higher), "{prefix} {rank:?}");
                 higher += count;
+                assert_eq!(odds.tail(rank.score()), chance(higher), "{prefix} {rank:?}");
             }
         }
     }

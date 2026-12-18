@@ -1,3 +1,4 @@
+mod distribution;
 mod frame;
 mod stats;
 
@@ -66,6 +67,7 @@ struct View {
     gpu: String,
     chance: Option<f64>,
     zeros: Option<odds::ZeroOdds>,
+    record_start: u128,
 }
 
 impl Dashboard {
@@ -94,6 +96,7 @@ impl Dashboard {
                 gpu: miner.gpu_name().unwrap_or_else(|| "off".into()),
                 chance,
                 zeros,
+                record_start: 0,
             },
         }))
     }
@@ -105,6 +108,11 @@ impl Dashboard {
         if ev == Event::Record
             && let Some(hit) = p.best
         {
+            if self.view.records.front().is_none_or(|(_, prev)| {
+                plan.goal.score(&hit.address) > plan.goal.score(&prev.address)
+            }) {
+                self.view.record_start = p.total();
+            }
             self.view.records.push_front((p.elapsed, hit));
             self.view.records.truncate(32);
         }
@@ -172,7 +180,7 @@ impl Dashboard {
             .saturating_sub(if size.0 >= 76 { 4 } else { 0 })
             .clamp(1, 118);
         let h = (size.1 as usize)
-            .saturating_sub(if size.1 >= 22 { 2 } else { 0 })
+            .saturating_sub(if size.1 >= 26 { 2 } else { 0 })
             .clamp(1, 40);
         let origin = ((size.0 - w as u16) / 2, (size.1 - h as u16) / 2);
         self.view.stats.sample(p);
@@ -360,38 +368,7 @@ impl View {
                 );
             }
         }
-        let probability = if let Some(chance) = self.chance {
-            stats::odds("Match", chance, now)
-        } else if let Some(zeros) = &self.zeros {
-            if let Some(target) = plan.limits.stop_zeros {
-                stats::odds("Target", zeros.at_least(target), now)
-            } else if p.best.is_none() && plan.goal.ranked_prefix() != Some("") {
-                stats::odds("Prefix", zeros.at_least(0), now)
-            } else {
-                let rank = p.best.map(|r| r.rank).unwrap_or_default();
-                stats::odds("Better rank", zeros.better(rank), now)
-            }
-        } else {
-            let prefix = plan.goal.ranked_prefix().unwrap().len();
-            let digits = prefix
-                + p.best
-                    .map_or(0, |r| plan.goal.zero_run(&r.address) as usize + 1);
-            if digits > 40 {
-                "Longest possible run".into()
-            } else {
-                stats::odds(
-                    if p.best.is_some() {
-                        "Longer run"
-                    } else {
-                        "Prefix"
-                    },
-                    16f64.powi(-(digits as i32)),
-                    now,
-                )
-            }
-        };
-        f.put(0, 12, Muted, &probability);
-        f.rule(13);
+        let history = self.distribution(f, plan, p, self.stats.cpu + self.stats.gpu);
         if h >= 20 {
             let bottom = h - 4;
             f.put(0, bottom, Muted, "DEPLOYER");
@@ -403,10 +380,10 @@ impl View {
                 Text,
                 &format!("0x{}", hex::encode(plan.job.deployment.init_code_hash)),
             );
-            if bottom > 16 {
-                f.put(0, 14, Muted, "RECENT RECORDS");
+            if bottom > history + 2 {
+                f.put(0, history, Muted, "RECENT RECORDS");
                 f.right(
-                    14,
+                    history,
                     Muted,
                     if plan.goal.is_leading() {
                         "RUN DIGITS"
@@ -414,8 +391,8 @@ impl View {
                         "ZERO BYTES"
                     },
                 );
-                for (i, (when, hit)) in self.records.iter().take(bottom - 16).enumerate() {
-                    let y = 15 + i;
+                for (i, (when, hit)) in self.records.iter().take(bottom - history - 2).enumerate() {
+                    let y = history + 1 + i;
                     f.put(0, y, Muted, &elapsed(when.as_secs()));
                     f.put(10, y, Blue, device(hit.device));
                     address(f, 15, y, plan, &hit.address);
@@ -450,7 +427,7 @@ mod tests {
     };
     #[test]
     fn terminal_layouts() {
-        let plan = Plan {
+        let mut plan = Plan {
             job: Job {
                 deployment: Deployment {
                     deployer: FOUNDRY,
@@ -486,6 +463,7 @@ mod tests {
             gpu: "Apple M1 Pro".into(),
             chance: None,
             zeros: odds::ZeroOdds::for_goal(&plan.goal),
+            record_start: 0,
         };
         v.stats.sample(&p);
         for (w, h) in [
@@ -500,6 +478,7 @@ mod tests {
             let mut f = Frame::new(w, h);
             v.draw(&mut f, &plan, &p);
             let text = f.plain();
+
             assert!(text.lines().all(|row| row.chars().count() == w));
             if w >= 44 {
                 assert!(text.contains(&checksum(&address)));
@@ -511,6 +490,10 @@ mod tests {
                     "100.00 MH/s",
                     "266.67 MH/s",
                     "Better rank",
+                    "Beats ",
+                    "SESSION ODDS",
+                    "since record",
+                    "99%",
                     &format!("0x{}", hex::encode(plan.job.salt(0))),
                     &checksum(&FOUNDRY),
                     &hex::encode(plan.job.deployment.init_code_hash),
@@ -518,6 +501,50 @@ mod tests {
                     assert!(text.contains(expected), "{expected:?} missing\n{text}");
                 }
             }
+        }
+
+        // A new record resets the improvement curve, but a fixed target
+        // still measures all the work done since the session started.
+        plan.limits.stop_zeros = Some(6);
+        let target = Progress {
+            cpu: (1. / v.zeros.as_ref().unwrap().at_least(6)).round() as u128,
+            gpu: 0,
+            ..p
+        };
+        v.record_start = target.total();
+        let mut f = Frame::new(76, 24);
+        v.draw(&mut f, &plan, &target);
+        let screen = f.plain();
+        for expected in ["Target", "1.00× mean this session", "63.21% of runs"] {
+            assert!(screen.contains(expected), "{screen}");
+        }
+
+        plan.limits.stop_zeros = None;
+        plan.goal = Goal::ends(Some("cafe"), Some("beef")).unwrap();
+        v.chance = plan.goal.probability();
+        v.zeros = None;
+        let mut f = Frame::new(76, 24);
+        v.draw(&mut f, &plan, &Progress { best: None, ..p });
+        let screen = f.plain();
+        for expected in [
+            "Match   1 in 4.29B",
+            "P50",
+            "P90",
+            "P99",
+            "▲",
+            "this session",
+        ] {
+            assert!(screen.contains(expected), "{screen}");
+        }
+
+        plan.goal = Goal::most_leading_zeros(None).unwrap();
+        v.chance = None;
+        v.record_start = p.total();
+        let mut f = Frame::new(76, 20);
+        v.draw(&mut f, &plan, &p);
+        let screen = f.plain();
+        for expected in ["Longer run", "0.00× mean since record", "DIGITS", "▲"] {
+            assert!(screen.contains(expected), "{screen}");
         }
     }
 }
