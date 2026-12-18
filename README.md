@@ -43,6 +43,27 @@ The prefix helper starts at zero with a zero-filled 24-byte salt prefix.
 It blocks until a match or counter exhaustion. Use `halite::engine::Miner`
 for attempt limits, timeouts, custom salt prefixes and progress callbacks.
 
+## Benchmarked on Apple M1 Pro
+
+### CREATE2 prefix search
+
+Each miner searched for the same CREATE2 prefix `deadbeefcafebabe` on an Apple M1 Pro (10 CPU cores, 16 GPU cores). Rates are medians of three trials in **MH/s** after a 10-second warmup. The 30 s reading covers seconds 20–30. The 60 s reading averages the entire trial.
+
+| Miner | CPU 30 s | CPU 60 s | Metal 30 s | Metal 60 s | CPU + Metal 30 s | CPU + Metal 60 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Halite | 147.50 | 147.51 | 319.89 | 319.99 | 435.51 | 435.88 |
+| Saltmill | 103.23 | 103.03 | 246.74 | 247.40 | 344.88 | 344.44 |
+| Vanity | 30.65 | 30.41 | 139.28 | 140.57 | — | — |
+| 1miner | 89.24 | 88.09 | 196.90 | 197.57 | — | — |
+
+Vanity and 1miner run CPU and GPU searches separately. On OpenCL, 1miner reached 199.39 MH/s at 30 s and averaged 199.48 MH/s over 60 s.
+
+Adding ten CPU workers changed the 60-second Metal median by +36.2% for Halite and +39.2% for Saltmill.
+
+See [benchmark inputs, revisions and individual trials](BENCHMARKS.md).
+
+The CPU and GPU share power and cooling capacity. Their standalone rates do not add up to combined throughput. Temperature, power and background load affect the results.
+
 ## Build from source
 
 From the repository root, build Halite and add it to your current shell's `PATH`.
@@ -234,59 +255,6 @@ Before joining a search, the compiled Metal pipeline returns 32 sample addresses
 By default Halite uses all logical CPU cores and submits up to four Metal commands at a time. Each command searches up to 2,097,152 salts. Set `--threads 6` to leave more CPU capacity for other tasks. Try `--gpu-batch 1048576` for quicker stops. Smaller batches can reduce throughput. Compare settings on the same machine after it has warmed up.
 
 On Apple Silicon each CPU worker hashes eight salts per loop. It interleaves three pairs of NEON states using ARM SHA-3 instructions with two independent hashes in integer registers. Metal splits each 64-bit lane into even and odd bit planes. It rotates each plane by shifting a 64-bit word containing two copies of that plane. Both backends precompute the constant part of the first round and calculate only the required output lanes in the last round.
-
-### Benchmarked on Apple M1 Pro
-
-#### CREATE2 prefix search
-
-Each miner searched for the same CREATE2 prefix `deadbeefcafebabe` on an Apple M1 Pro (10 CPU cores, 16 GPU cores). Rates are medians of three trials in **MH/s** after a 10-second warmup. The 30 s reading covers seconds 20–30. The 60 s reading averages the entire trial.
-
-| Miner | CPU 30 s | CPU 60 s | Metal 30 s | Metal 60 s | CPU + Metal 30 s | CPU + Metal 60 s |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Halite | 147.50 | 147.51 | 319.89 | 319.99 | 435.51 | 435.88 |
-| Saltmill | 103.23 | 103.03 | 246.74 | 247.40 | 344.88 | 344.44 |
-| Vanity | 30.65 | 30.41 | 139.28 | 140.57 | — | — |
-| 1miner | 89.24 | 88.09 | 196.90 | 197.57 | — | — |
-
-Vanity and 1miner run CPU and GPU searches separately. On OpenCL, 1miner reached 199.39 MH/s at 30 s and averaged 199.48 MH/s over 60 s.
-
-Adding ten CPU workers changed the 60-second Metal median by +36.2% for Halite and +39.2% for Saltmill.
-
-See [benchmark inputs, revisions and individual trials](BENCHMARKS.md).
-
-#### Earlier Halite measurements with the default benchmark input
-
-| Configuration | Specification |
-| --- | --- |
-| Processor | Apple M1 Pro |
-| CPU | 10 cores |
-| GPU | 16 cores |
-| Toolchain | Rust 1.96.0 |
-| Build | Native arm64, release |
-| CPU workers | 10 when CPU mining is enabled |
-| Metal batch size | 2,097,152 salts |
-| Commands in flight | Up to 4 |
-| Power source | AC |
-
-Halite averaged **412.91 million salts/s over 12 minutes**, up 15.2% from 358.48 million/s for the original build at `ef37674`. The two releases ran back to back on AC power with their respective defaults, original first. Both used the default benchmark input and found the same winning salt. Foundry verified the address.
-
-| 12-minute run | Salts searched | CPU MH/s | Metal MH/s | Combined MH/s |
-| --- | ---: | ---: | ---: | ---: |
-| Original | 258,109,276,160 | 90.61 | 267.87 | 358.48 |
-| Optimised | 297,303,736,320 | 101.89 | 311.02 | **412.91** |
-
-The optimised build averaged about 414.04 MH/s in the first four minutes and 410.78 MH/s in the last four. macOS reported a fair thermal state throughout both runs.
-
-The shorter measurements use the same input. The most-zeros rows report medians of three 30-second runs per backend in shuffled order. The inclusion row reports one 20-second run.
-
-| Search | Backend | Duration | Million salts/s |
-| --- | --- | ---: | ---: |
-| Most zeros | CPU | 30 s | 138.93 |
-| Most zeros | Metal | 30 s | 325.08 |
-| Most zeros | Both | 30 s | **423.07** |
-| Contains deadbeef | Both | 20 s | 419.39 |
-
-The CPU and GPU share power and cooling capacity. Their standalone rates do not add up to combined throughput. Temperature, power and background load affect the results.
 
 ### Verification
 
