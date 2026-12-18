@@ -4,6 +4,8 @@ High-performance CREATE2 salt mining for Apple Silicon.
 
 Halite runs locally on macOS. On Apple Silicon the default search runs ARM CPU workers and a Metal compute shader concurrently. It prints a checksummed address, a 32-byte salt and a command to verify the result with Foundry. It never signs, broadcasts or deploys anything.
 
+![Halite mining on an Apple M1 Pro, showing CPU and GPU throughput, cumulative probability and record progression](docs/halite-demo.gif)
+
 ## Install
 
 For a source build, use native arm64 Rust 1.96 or newer on Apple Silicon.

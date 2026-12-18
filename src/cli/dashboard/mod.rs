@@ -59,11 +59,17 @@ pub struct Dashboard {
     size: (u16, u16),
     color: bool,
     last: Option<Instant>,
-    message: Option<(Instant, String)>,
     view: View,
 }
 
+struct Shortcut {
+    key: &'static str,
+    when: Instant,
+    message: Option<String>,
+}
+
 struct View {
+    shortcut: Option<Shortcut>,
     mock: bool,
     cdf: bool,
     progression: bool,
@@ -101,12 +107,12 @@ impl Dashboard {
             size: (0, 0),
             color,
             last: None,
-            message: None,
             view: View {
                 mock: miner.is_none(),
                 cdf: false,
                 progression: false,
                 flash: None,
+                shortcut: None,
                 curve_style: if color {
                     curve_style
                 } else {
@@ -129,6 +135,15 @@ impl Dashboard {
         }
     }
 
+    fn pressed(&mut self, key: &'static str, message: Option<String>) {
+        self.view.shortcut = Some(Shortcut {
+            key,
+            when: Instant::now(),
+            message,
+        });
+        self.last = None;
+    }
+
     pub fn update(&mut self, plan: &Plan, ev: Event, p: &Progress) -> Result<Action> {
         if ev == Event::Finished {
             return Ok(Action::Continue);
@@ -149,21 +164,21 @@ impl Dashboard {
                         return Ok(Action::Stop);
                     }
                     KeyCode::Char(' ' | 'p' | 'P') => {
+                        self.pressed("Space", None);
                         action = if action == Action::TogglePause {
                             Action::Continue
                         } else {
                             Action::TogglePause
                         };
-                        self.last = None;
                     }
                     KeyCode::Char('c' | 'C') => {
+                        self.pressed("c", None);
                         self.view.cdf = self.view.progression || !self.view.cdf;
                         self.view.progression = false;
-                        self.last = None;
                     }
                     KeyCode::Char('r' | 'R') if plan.goal.is_ranked() => {
+                        self.pressed("r", None);
                         self.view.progression = !self.view.progression;
-                        self.last = None;
                     }
                     KeyCode::Char(c @ ('s' | 'a')) if !self.view.mock => {
                         let msg = if let Some(hit) = p.best {
@@ -183,8 +198,7 @@ impl Dashboard {
                         } else {
                             "Waiting for a match".into()
                         };
-                        self.message = Some((Instant::now(), msg));
-                        self.last = None;
+                        self.pressed(if c == 's' { "s" } else { "a" }, Some(msg));
                     }
                     _ => {}
                 },
@@ -231,11 +245,6 @@ impl Dashboard {
         self.view.stats.sample(p);
         let mut frame = Frame::new(w, h);
         self.view.draw(&mut frame, plan, p);
-        if let Some((when, text)) = &self.message
-            && when.elapsed() < Duration::from_secs(2)
-        {
-            frame.put(0, h - 1, Mint, &format!("{text:<w$}"));
-        }
         frame.paint(&self.prev, origin, self.color, size != self.size)?;
         self.size = size;
         self.prev = frame;
@@ -335,7 +344,6 @@ impl View {
         };
         let label = if p.paused { Gold } else { Mint };
         let time = elapsed(p.elapsed.as_secs());
-        let gesture = if p.paused { "resume" } else { "pause" };
         f.put(0, 0, Mint, "CREATE2");
         f.put(7, 0, Text, "METAL");
         if w >= 38 {
@@ -363,7 +371,7 @@ impl View {
                 }
             }
             if h >= 5 {
-                f.put(0, h - 1, Gold, &format!("q finish   Space {gesture}"));
+                self.footer(f, p.paused, plan.goal.is_ranked(), true);
             }
             return;
         }
@@ -488,27 +496,61 @@ impl View {
             }
         }
         f.rule(h - 2);
-        let records = if plan.goal.is_ranked() {
-            if self.progression {
-                "  r odds"
+        self.footer(f, p.paused, plan.goal.is_ranked(), false);
+    }
+
+    fn footer(&self, f: &mut Frame, paused: bool, ranked: bool, compact: bool) {
+        let y = f.height() - 1;
+        let active = self.shortcut.as_ref().filter(|s| {
+            s.when.elapsed()
+                < if s.message.is_some() {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_millis(900)
+                }
+        });
+        if let Some(s) = active
+            && let Some(message) = &s.message
+        {
+            f.put(0, y, Gold, &format!("[{}]", s.key));
+            f.put(4, y, Mint, message);
+            return;
+        }
+
+        // Reserve the bracket columns so a keypress never shifts its neighbors.
+        let mut x = 0;
+        let mut hint = |key: &str, label: &str, width: usize| {
+            if active.is_some_and(|s| s.key == key) {
+                f.put(x, y, Gold, &format!("[{key}] {label}"));
             } else {
-                "  r records"
+                f.put(x, y, Muted, &format!(" {key}  {label}"));
             }
-        } else {
-            ""
+            x += key.len() + width + 4;
         };
-        let copy = if self.mock { "" } else { "  s salt  a address" };
-        let cdf = if self.cdf && !self.progression {
-            "hide CDF"
-        } else {
-            "CDF"
-        };
-        f.put(
-            0,
-            h - 1,
-            Muted,
-            &format!("Space {gesture}  c {cdf}{records}{copy}  q finish"),
+        let gesture = if paused { "resume" } else { "pause" };
+        if compact {
+            hint("q", "finish", 6);
+            hint("Space", gesture, 6);
+            return;
+        }
+        hint("Space", gesture, 6);
+        hint(
+            "c",
+            if self.cdf && !self.progression {
+                "hide CDF"
+            } else {
+                "CDF"
+            },
+            8,
         );
+        if ranked {
+            hint("r", if self.progression { "odds" } else { "records" }, 7);
+        }
+        if !self.mock {
+            hint("s", "salt", 4);
+            hint("a", "address", 7);
+        }
+        hint("q", "finish", 6);
     }
 }
 
@@ -557,6 +599,7 @@ mod tests {
             cdf: false,
             progression: false,
             flash: None,
+            shortcut: None,
             curve_style: CurveStyle::Braille,
             stats: Stats::default(),
             records: VecDeque::from([(Duration::from_secs(1), hit)]),
@@ -567,6 +610,28 @@ mod tests {
             record_start: 0,
         };
         v.stats.sample(&p);
+        for (key, message, expected) in [
+            ("c", None, "[c] CDF"),
+            ("r", None, "[r] records"),
+            ("Space", None, "[Space] pause"),
+            ("s", Some("Salt copied"), "[s] Salt copied"),
+            ("a", Some("Address copied"), "[a] Address copied"),
+        ] {
+            v.shortcut = Some(Shortcut {
+                key,
+                when: Instant::now(),
+                message: message.map(String::from),
+            });
+            let mut f = Frame::new(76, 1);
+            v.footer(&mut f, false, true, false);
+            assert!(f.plain().contains(expected));
+            v.shortcut.as_mut().unwrap().when -= Duration::from_secs(3);
+            let mut f = Frame::new(76, 1);
+            v.footer(&mut f, false, true, false);
+            assert!(!f.plain().contains('['));
+            assert!(f.plain().contains("q  finish"));
+        }
+        v.shortcut = None;
         for (w, h) in [
             (1, 1),
             (15, 4),
