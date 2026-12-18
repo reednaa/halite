@@ -201,12 +201,13 @@ At 80×24 or larger, the dashboard plots the exponential approximation to the wa
 
 Run `halite --mock` to preview the interactive dashboard with a looping 30-second synthetic session. It starts ten seconds in with populated charts. Mock mode skips miner setup, disables copying and writes no results. The example addresses and salts are unrelated.
 
-Choose a dashboard palette with `--theme`. The default is `classic` (mint). Preview the alternatives without mining by running any of these commands.
+Choose a dashboard palette with `--theme`. Use a theme name or its color alias. The default is `classic`. Preview each palette without mining.
 
 ```sh
-halite --mock --theme rock-salt  # orange
-halite --mock --theme himalaya   # pink
-halite --mock --theme sea-salt   # blue
+halite --mock --theme classic    # or --theme green
+halite --mock --theme rock-salt  # or --theme orange
+halite --mock --theme himalaya   # or --theme pink
+halite --mock --theme sea-salt   # or --theme blue
 ```
 
 The same flag works on live and resumed runs. Set `NO_COLOR` to disable dashboard colors.

@@ -30,9 +30,13 @@ pub enum CurveStyle {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum Theme {
     #[default]
+    #[value(alias = "green")]
     Classic,
+    #[value(alias = "orange")]
     RockSalt,
+    #[value(alias = "pink")]
     Himalaya,
+    #[value(alias = "blue")]
     SeaSalt,
 }
 
@@ -130,7 +134,7 @@ pub struct Cli {
     #[arg(long,value_name="FILE",help_heading="Output",
         conflicts_with_all=["input","deployer","prefix","pattern","mask","value","postfix","contains","most_zeros","most_leading_zeros","start","salt_prefix"])]
     pub resume: Option<PathBuf>,
-    /// Dashboard color palette. NO_COLOR disables all colors.
+    /// Dashboard palette. Also accepts green, orange, pink and blue. NO_COLOR disables all colors.
     #[arg(long, value_enum, default_value_t, help_heading = "Output")]
     pub theme: Theme,
     /// Dashboard wait curve style. Blended uses true color and falls back to Braille with NO_COLOR.
@@ -433,9 +437,13 @@ mod tests {
         assert_eq!(default.theme, Theme::Classic);
         for (name, theme) in [
             ("classic", Theme::Classic),
+            ("green", Theme::Classic),
             ("rock-salt", Theme::RockSalt),
+            ("orange", Theme::RockSalt),
             ("himalaya", Theme::Himalaya),
+            ("pink", Theme::Himalaya),
             ("sea-salt", Theme::SeaSalt),
+            ("blue", Theme::SeaSalt),
         ] {
             let cli = Cli::try_parse_from(["halite", "--mock", "--theme", name]).unwrap();
             assert_eq!(cli.theme, theme);
