@@ -42,9 +42,6 @@ pub fn run() -> Result<()> {
         );
     }
     let miner = Miner::new(plan.job, plan.goal.clone(), cli.settings())?;
-    if let Some(reason) = miner.fallback() {
-        eprintln!("Metal unavailable, using CPU only ({reason})");
-    }
     if let Some(path) = &cli.checkpoint {
         checkpoint = Some(Checkpoint::create(path, &plan)?);
     }
@@ -77,10 +74,22 @@ pub fn run() -> Result<()> {
             "Mining {} · {} CPU threads · {}",
             plan.goal,
             miner.threads(),
-            miner.gpu_name().as_deref().unwrap_or("GPU off")
+            if miner.gpu_pending() {
+                "Metal starting".into()
+            } else {
+                miner.gpu_name().unwrap_or_else(|| "GPU off".into())
+            }
         );
     }
+    let mut reported = false;
     let state = miner.run(plan.limits, |event, state| {
+        if ui.is_none()
+            && !reported
+            && let Some(reason) = miner.fallback()
+        {
+            eprintln!("Metal unavailable, using CPU only ({reason})");
+            reported = true;
+        }
         if event == Event::Record
             && let Some(out) = &mut log
         {
@@ -113,6 +122,7 @@ pub fn run() -> Result<()> {
             }
         }
         let action = if let Some(ui) = &mut ui {
+            ui.refresh_gpu(&miner);
             ui.update(&plan, event, state)?
         } else {
             Action::Continue
@@ -124,5 +134,8 @@ pub fn run() -> Result<()> {
         })
     })?;
     drop(ui);
+    if !reported && let Some(reason) = miner.fallback() {
+        eprintln!("Metal unavailable, using CPU only ({reason})");
+    }
     output::summary(&plan, &miner, &state, cli.json)
 }

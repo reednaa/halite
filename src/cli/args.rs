@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, ValueEnum};
 use halite::{
-    Address, Deployment, FOUNDRY, Goal, Job, Salt,
+    Address, AddressMask, Deployment, FOUNDRY, Goal, Job, Salt,
     engine::{Backend, Limits, Settings},
     keccak256,
 };
@@ -119,7 +119,7 @@ pub struct Cli {
     pub checkpoint: Option<PathBuf>,
     /// Resume a checkpoint and keep updating it. Limits apply to this session.
     #[arg(long,value_name="FILE",help_heading="Output",
-        conflicts_with_all=["input","deployer","prefix","postfix","contains","most_zeros","most_leading_zeros","start","salt_prefix"])]
+        conflicts_with_all=["input","deployer","prefix","pattern","mask","value","postfix","contains","most_zeros","most_leading_zeros","start","salt_prefix"])]
     pub resume: Option<PathBuf>,
     /// Dashboard wait curve style. Blended uses true color and falls back to Braille with NO_COLOR.
     #[arg(long, value_enum, default_value = "braille", help_heading = "Output")]
@@ -135,7 +135,7 @@ pub struct Cli {
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
-    /// Match the first hex digits. Can be combined with --postfix.
+    /// Match the first hex digits. Repeat for up to eight alternatives.
     #[arg(
         short = 's',
         long,
@@ -143,7 +143,29 @@ pub struct Target {
         value_name = "HEX",
         help_heading = "Search"
     )]
-    pub prefix: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "prefixes",
+        serialize_with = "serialize_prefixes"
+    )]
+    pub prefix: Vec<String>,
+    /// Match from digit one. Each '?' skips one digit. Repeat for alternatives.
+    #[arg(
+        long,
+        value_name = "PATTERN",
+        conflicts_with = "prefix",
+        help_heading = "Search"
+    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pattern: Vec<String>,
+    /// 20-byte hexadecimal address mask. Applies to every alternative.
+    #[arg(long, requires = "value", value_name = "HEX", help_heading = "Search")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<String>,
+    /// 20-byte expected value of address AND mask.
+    #[arg(long, requires = "mask", value_name = "HEX", help_heading = "Search")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
     /// Match the last hex digits.
     #[arg(
         short = 'e',
@@ -155,7 +177,7 @@ pub struct Target {
     )]
     pub postfix: Option<String>,
     /// Match a sequence anywhere, including odd nibble offsets.
-    #[arg(short='m',long,visible_alias="pattern",value_name="HEX",conflicts_with_all=["prefix","postfix"],help_heading="Search")]
+    #[arg(short='m',long,value_name="HEX",conflicts_with_all=["prefix","postfix","pattern","mask","value"],help_heading="Search")]
     pub contains: Option<String>,
     /// Rank by whole 00 bytes, connected pairs, edge zeros, then leading zeros (default).
     #[arg(long,alias="zeros",conflicts_with_all=["postfix","contains","most_leading_zeros"],help_heading="Search")]
@@ -166,28 +188,94 @@ pub struct Target {
     pub most_leading_zeros: bool,
 }
 
+// Version 1 checkpoints used a nullable string for a single prefix.
+fn prefixes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Prefix {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Option::<Prefix>::deserialize(d)? {
+        Some(Prefix::One(s)) => vec![s],
+        Some(Prefix::Many(v)) => v,
+        None => vec![],
+    })
+}
+
+fn serialize_prefixes<S: serde::Serializer>(v: &[String], s: S) -> Result<S::Ok, S::Error> {
+    if v.len() <= 1 {
+        v.first().serialize(s)
+    } else {
+        v.serialize(s)
+    }
+}
+
 impl Target {
     pub fn goal(&self) -> Result<Goal> {
+        let prefix = self.prefix.first().map(String::as_str);
+        let custom = self.prefix.len() > 1
+            || !self.pattern.is_empty()
+            || self.mask.is_some()
+            || self.value.is_some();
         if self.most_zeros || self.most_leading_zeros {
             ensure!(
-                self.postfix.is_none()
+                !custom
+                    && self.postfix.is_none()
                     && self.contains.is_none()
                     && !(self.most_zeros && self.most_leading_zeros),
-                "incompatible ranking settings"
+                "ranking accepts only a single optional prefix"
             );
-            if self.most_leading_zeros {
-                Goal::most_leading_zeros(self.prefix.as_deref())
+            return if self.most_leading_zeros {
+                Goal::most_leading_zeros(prefix)
             } else {
-                Goal::most_zeros(self.prefix.as_deref())
-            }
-        } else if self.prefix.is_some() || self.postfix.is_some() {
-            ensure!(self.contains.is_none(), "incompatible pattern settings");
-            Goal::ends(self.prefix.as_deref(), self.postfix.as_deref())
-        } else if let Some(s) = &self.contains {
-            Goal::contains(s)
-        } else {
-            Ok(Goal::default())
+                Goal::most_zeros(prefix)
+            };
         }
+        if let Some(s) = &self.contains {
+            ensure!(
+                !custom && prefix.is_none() && self.postfix.is_none(),
+                "incompatible pattern settings"
+            );
+            return Goal::contains(s);
+        }
+        if !custom {
+            return if prefix.is_some() || self.postfix.is_some() {
+                Goal::ends(prefix, self.postfix.as_deref())
+            } else {
+                Ok(Goal::default())
+            };
+        }
+
+        ensure!(
+            prefix.is_none() || self.pattern.is_empty(),
+            "use either --prefix or --pattern"
+        );
+        ensure!(
+            self.prefix.len() + self.pattern.len() <= 8,
+            "provide at most eight alternatives"
+        );
+        let mut shared = match (&self.mask, &self.value) {
+            (Some(mask), Some(value)) => {
+                AddressMask::new(fixed("mask", mask)?, fixed("value", value)?)?
+            }
+            (None, None) => AddressMask::default(),
+            _ => bail!("provide both --mask and --value"),
+        };
+        if let Some(postfix) = &self.postfix {
+            shared = shared.and(AddressMask::postfix(postfix)?)?;
+        }
+        let mut targets = Vec::new();
+        for text in &self.prefix {
+            targets.push(shared.and(AddressMask::prefix(text)?)?);
+        }
+        for text in &self.pattern {
+            targets.push(shared.and(AddressMask::pattern(text)?)?);
+        }
+        if targets.is_empty() {
+            targets.push(shared);
+        }
+        Goal::any(targets)
     }
 }
 
@@ -336,5 +424,83 @@ mod tests {
                 .unwrap();
         assert_eq!(blended.curve_style, CurveStyle::Blended);
         assert!(Cli::try_parse_from(["halite", "--curve-style", "unknown"]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Target> {
+        let cli = Cli::try_parse_from(
+            ["halite", "-i", "00"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )?;
+        cli.target.goal()?;
+        Ok(cli.target)
+    }
+
+    #[test]
+    fn fixed_and_anywhere_are_distinct() {
+        let mut addr = [0; 20];
+        addr[1] = 0xab;
+        for flag in ["-m", "--contains"] {
+            assert!(parse(&[flag, "ab"]).unwrap().goal().unwrap().matches(&addr));
+        }
+        assert!(
+            !parse(&["--pattern", "ab"])
+                .unwrap()
+                .goal()
+                .unwrap()
+                .matches(&addr)
+        );
+        assert!(
+            parse(&["--pattern", "ff", "--pattern", "??ab"])
+                .unwrap()
+                .goal()
+                .unwrap()
+                .matches(&addr)
+        );
+    }
+
+    #[test]
+    fn checkpoints_accept_old_and_new_targets() {
+        let old: Target = serde_json::from_str(r#"{"prefix":"CA","most_zeros":false}"#).unwrap();
+        assert_eq!(old.goal().unwrap(), Goal::ends(Some("ca"), None).unwrap());
+        for args in [
+            &["--prefix", "CA", "--prefix", "fe", "--postfix", "00"][..],
+            &["--pattern", "a?b", "--pattern", "f", "--postfix", "ed"],
+            &[
+                "--mask",
+                "8000000000000000000000000000000000000000",
+                "--value",
+                "0000000000000000000000000000000000000000",
+            ],
+        ] {
+            let target = parse(args).unwrap();
+            let restored: Target =
+                serde_json::from_value(serde_json::to_value(&target).unwrap()).unwrap();
+            assert_eq!(target.goal().unwrap(), restored.goal().unwrap());
+        }
+    }
+
+    #[test]
+    fn rejects_conflicting_or_empty_targets() {
+        for args in [
+            &["--pattern", "???"][..],
+            &["--pattern", "a", "--contains", "a"],
+            &[
+                "--pattern",
+                "a",
+                "--postfix",
+                "0000000000000000000000000000000000000000",
+            ],
+            &["--prefix", "aa", "--prefix", "ab", "--most-zeros"],
+            &["--mask", "00"],
+            &["--pattern", "a", "--prefix", "a"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
     }
 }

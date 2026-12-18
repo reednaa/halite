@@ -107,7 +107,10 @@ Patterns accept 1–40 hex digits, optional `0x`, any letter case, and odd lengt
 | Starts with cafe | `--prefix cafe` |
 | Ends with bad | `--postfix bad` or `--suffix bad` |
 | Both ends | `--prefix 000 --postfix 777` |
-| Anywhere | `--contains deadbeef` or `--pattern deadbeef` |
+| Anywhere | `--contains deadbeef` or `-m deadbeef` |
+| Starts with dead, skips four digits, then beef | `--pattern 'dead????beef'` |
+| Either prefix with a shared ending | `--prefix cafe --prefix feed --postfix 00` |
+| Either fixed pattern | `--pattern 'c?fe' --pattern 'b??f'` |
 | Best zero-byte rank, the default | `--most-zeros` |
 | Best zero-byte rank among addresses starting with b17c01 | `--prefix b17c01 --most-zeros` |
 | Longest zero run immediately after b17c01 | `--prefix b17c01 --most-leading-zeros` |
@@ -115,6 +118,24 @@ Patterns accept 1–40 hex digits, optional `0x`, any letter case, and odd lengt
 | Stop at six or more zero bytes | `--stop-zeros 6` |
 
 Pattern searches stop on a match. In-flight batches finish so an earlier matching salt can still win. Ranking continues until stopped or a limit is reached. Use `--seconds 60` for active mining time or `--attempts 100000000` for an upper bound on the number of salts.
+
+### Fixed patterns and alternatives
+
+**Migration** — Earlier versions accepted `--pattern` as an alias for `--contains`. Use `--contains` for substring searches. Existing checkpoints retain their original meaning.
+
+`--pattern` starts at the first address digit. Each `?` skips one digit. Omitted trailing digits are unrestricted. Quote patterns so your shell leaves the question marks intact.
+
+Repeat either `--prefix` or `--pattern` up to eight times. Each salt is hashed once and any alternative can win. The dashboard accounts for overlaps when computing the probability of a match. Ranking accepts one optional literal prefix. Substring searches run separately.
+
+A postfix and a bitmask can apply to all alternatives. The miner rejects conflicting constraints. For arbitrary bits, supply two 20-byte hex strings for `address & mask == value`. For example, this search requires the high bit of the first byte and a zero low bit in the last byte.
+
+```sh
+halite --init-code 00 \
+  --mask  0x8000000000000000000000000000000000000001 \
+  --value 0x8000000000000000000000000000000000000000
+```
+
+In Rust, combine constraints with `AddressMask::and` and pass alternatives to `Goal::any`.
 
 ### Ranking prefix matches
 
@@ -205,6 +226,10 @@ halite --benchmark --backend both --contains deadbeef --seconds 20 --no-tui
 ```
 
 `--backend auto` uses both devices when Metal is available and explains any CPU fallback. `--backend both` and `--backend gpu` require Metal. GPU mode still uses the host to submit work, rank ties and verify records.
+
+In auto and combined searches, CPU workers can begin while Metal compiles. Auto mode can finish before Metal is ready. Explicit `both` waits for successful initialization even if CPU workers already found a match. GPU-only runs and timed benchmarks wait for setup before starting the search clock.
+
+Before joining a search, the compiled Metal pipeline returns 32 sample addresses and its selected result for comparison with independent CPU calculations. This check runs outside the allocated search ranges and contributes no attempts. A failure disables Metal in auto mode and fails a required Metal run.
 
 By default Halite uses all logical CPU cores and submits up to four Metal commands at a time. Each command searches up to 2,097,152 salts. Set `--threads 6` to leave more CPU capacity for other tasks. Try `--gpu-batch 1048576` for quicker stops. Smaller batches can reduce throughput. Compare settings on the same machine after it has warmed up.
 

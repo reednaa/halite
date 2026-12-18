@@ -1,7 +1,7 @@
 //! Ground truth always constructs the full EIP-1014 input byte by byte.
 
 use halite::{
-    Batch, Candidate, Deployment, FOUNDRY, Goal, Job, Rank,
+    AddressMask, Batch, Candidate, Deployment, FOUNDRY, Goal, Job, Rank,
     cpu::Cpu,
     engine::{Action, Backend, Event, Limits, Miner, Reason, Settings},
     keccak256,
@@ -74,6 +74,21 @@ fn patterns(text: &str) -> Vec<Goal> {
         }
     }
     goals.push(Goal::contains("ffffffffffffffffffff").unwrap());
+    let bytes = hex::decode(text).unwrap();
+    let mask = [0x81; 20];
+    let bits = AddressMask::new(mask, std::array::from_fn(|i| bytes[i] & mask[i])).unwrap();
+    let second = AddressMask::pattern(&format!("{}?{}", &text[..7], &text[8..25]))
+        .unwrap()
+        .and(bits)
+        .unwrap();
+    goals.push(
+        Goal::any(vec![
+            AddressMask::prefix("ffffffffffffffff").unwrap(),
+            second,
+        ])
+        .unwrap(),
+    );
+    goals.push(Goal::any(vec![bits]).unwrap());
     goals
 }
 

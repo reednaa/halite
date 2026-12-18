@@ -115,15 +115,18 @@ impl Dashboard {
                 stats: Stats::default(),
                 records: VecDeque::new(),
                 cpu: miner.map_or(10, Miner::threads),
-                gpu: miner.map_or_else(
-                    || "Simulated".into(),
-                    |m| m.gpu_name().unwrap_or_else(|| "off".into()),
-                ),
+                gpu: miner.map_or_else(|| "Simulated".into(), |_| "starting".into()),
                 chance,
                 zeros,
                 record_start: 0,
             },
         }))
+    }
+
+    pub fn refresh_gpu(&mut self, miner: &Miner) {
+        if self.view.gpu == "starting" && !miner.gpu_pending() {
+            self.view.gpu = miner.gpu_name().unwrap_or_else(|| "off".into());
+        }
     }
 
     pub fn update(&mut self, plan: &Plan, ev: Event, p: &Progress) -> Result<Action> {
