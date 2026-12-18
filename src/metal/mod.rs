@@ -94,6 +94,14 @@ impl Gpu {
         }
     }
 }
+
+/// A leading run has 41 possible scores, including zero. Pattern searches
+/// use the same layout with a single score. Both need just the lowest
+/// offset for each score, even across different SIMD groups.
+fn offset_slots(goal: &Goal) -> usize {
+    if goal.is_leading() { 41 } else { 1 }
+}
+
 impl Stream<'_> {
     pub fn submit(&self, batch: Batch, floor: u32) -> Result<Pending<'_>> {
         autoreleasepool(|_| {
@@ -102,10 +110,11 @@ impl Stream<'_> {
                 start: batch.start as u32,
                 floor,
             };
-            let bytes = if self.gpu.goal.is_ranked() {
-                4 + 8 * (batch.len as usize).div_ceil(32)
+            let (bytes, initial, clear) = if self.gpu.goal.is_zeros() {
+                (4 + 8 * (batch.len as usize).div_ceil(32), 0, 4)
             } else {
-                4
+                let bytes = 4 * offset_slots(&self.gpu.goal);
+                (bytes, 0xff, bytes)
             };
             let reuse = self.pool.borrow_mut().pop().filter(|b| b.length() >= bytes);
             let output = reuse
@@ -126,14 +135,14 @@ impl Stream<'_> {
             encoder.setComputePipelineState(&self.gpu.pipeline);
             // SAFETY: buffer 0 is copied immediately from the initialized repr(C)
             // params. Buffer 1 has a count and room for one two-word entry
-            // per SIMD group, or one atomic minimum offset for pattern mode.
+            // per SIMD group, or one atomic minimum offset per score.
             // This is a new shared buffer, with no command in flight using it.
             unsafe {
                 output
                     .contents()
                     .cast::<u8>()
                     .as_ptr()
-                    .write_bytes(if self.gpu.goal.is_ranked() { 0 } else { 0xff }, 4);
+                    .write_bytes(initial, clear);
                 encoder.setBytes_length_atIndex(
                     NonNull::from(&params).cast(),
                     size_of::<Params>(),
@@ -174,22 +183,28 @@ impl Pending<'_> {
                 "Metal command failed: {:?}",
                 self.command.error()
             );
-            // SAFETY: shared storage is now idle and retained for this scope.
-            // No other command can use this allocation.
-            if self.goal.is_ranked() {
+            if self.goal.is_zeros() {
                 return self.score_ties();
             }
-            let offset = unsafe { self.output.contents().cast::<u32>().as_ptr().read() };
-            if offset == u32::MAX {
+            // SAFETY: submit initialized all slots. The command has finished
+            // writing and only this pending result owns the buffer.
+            let offsets = unsafe {
+                std::slice::from_raw_parts(
+                    self.output.contents().cast::<u32>().as_ptr(),
+                    offset_slots(self.goal),
+                )
+            };
+            let Some(score) = offsets.iter().rposition(|&offset| offset != u32::MAX) else {
                 return Ok(None);
-            }
+            };
+            let offset = offsets[score];
             ensure!(
-                offset < self.batch.len,
-                "Metal returned an invalid result offset"
+                offset < self.batch.len && (!self.goal.is_leading() || score as u32 >= self.floor),
+                "Metal returned an invalid result"
             );
             Ok(Some(Candidate {
-                counter: self.batch.start + offset as u64,
-                score: 0,
+                counter: self.batch.start + u64::from(offset),
+                score: score as u32,
             }))
         })
     }
@@ -203,30 +218,15 @@ impl Pending<'_> {
             "invalid Metal candidate count"
         );
         if len == 0 {
-            return Ok((self.floor == 0
-                && self.goal.is_zeros()
-                && self.goal.ranked_prefix() == Some(""))
-            .then_some(Candidate {
-                counter: self.batch.start,
-                score: 0,
-            }));
+            return Ok(
+                (self.floor == 0 && self.goal.ranked_prefix() == Some("")).then_some(Candidate {
+                    counter: self.batch.start,
+                    score: 0,
+                }),
+            );
         }
         // SAFETY: each SIMD group produced one two-word record at most.
         let groups = unsafe { std::slice::from_raw_parts(ptr.add(1).cast::<[u32; 2]>(), len) };
-        if self.goal.is_leading() {
-            let &[score, offset] = groups
-                .iter()
-                .max_by_key(|g| (g[0], std::cmp::Reverse(g[1])))
-                .unwrap();
-            ensure!(
-                offset < self.batch.len && score >= self.floor,
-                "invalid Metal run result"
-            );
-            return Ok(Some(Candidate {
-                counter: self.batch.start + u64::from(offset),
-                score,
-            }));
-        }
         let max = groups.iter().map(|g| g[0] >> 27).max().unwrap();
         let mut best: Option<Candidate> = None;
         for &[packed, mut bits] in groups {

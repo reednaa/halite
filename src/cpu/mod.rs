@@ -1,5 +1,5 @@
-//! Apple Silicon uses paired ARM SHA-3 instructions. Other targets can
-//! still run the reference path and check results against Foundry.
+//! Apple Silicon overlaps paired ARM SHA-3 operations with scalar Keccak.
+//! Other targets use the portable full-address implementation.
 #[cfg(all(target_arch = "aarch64", target_feature = "sha3"))]
 mod arm;
 #[cfg(all(target_arch = "aarch64", target_feature = "sha3"))]

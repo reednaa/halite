@@ -1,7 +1,7 @@
 use crate::{
     Goal,
     goal::Filter,
-    keccak::{RC, RHO, pi},
+    keccak::{RC, RHO, counter_rotations, pi},
 };
 use std::fmt::Write;
 
@@ -56,10 +56,10 @@ pub(super) fn source(goal: &Goal) -> String {
             select.push('}');
         }
     } else {
-        let checks = goal.filters().iter().map(test).collect::<Vec<_>>();
+        let check = pattern(&mut select, goal);
         // Offset 0 is the best. u32::MAX is the initial "no match" value.
         // Even if all 32 threads match, just one performs the atomic.
-        writeln!(select, "if ({}) {{", checks.join(" ||\n")).unwrap();
+        writeln!(select, "if ({check}) {{").unwrap();
         select.push_str(
             "uint first = simd_min(tid);
              if (simd_is_first()) atomic_fetch_min_explicit(out, first, memory_order_relaxed);
@@ -73,6 +73,60 @@ pub(super) fn source(goal: &Goal) -> String {
         .replace("/* THETA */", &theta)
         .replace("/* RHO_PI_CHI */", &body)
         .replace("/* SELECT */", &select)
+}
+
+fn pattern(code: &mut String, goal: &Goal) -> String {
+    // Compare up to four digits at all positions with packed operations.
+    // For longer patterns only a small fraction of threads need the full
+    // masks. Near address length there are few possible starts anyway.
+    if let Some(text) = goal.inclusion().filter(|s| s.len() <= 32) {
+        let prefix = &text[..text.len().min(4)];
+        let even = window(prefix, 0);
+        let odd = window(prefix, 1);
+        writeln!(
+            code,
+            "uint3 ex = uint3(x.x, y.x, z.x);
+            uint3 oy = uint3(x.y, y.y, z.y);
+            bool hit = any(({even} | {odd}) != uint3(0u));"
+        )
+        .unwrap();
+        if prefix.len() == text.len() {
+            return "hit".into();
+        }
+        writeln!(code, "if (!hit) return;").unwrap();
+    }
+    goal.filters()
+        .iter()
+        .map(test)
+        .collect::<Vec<_>>()
+        .join(" ||\n")
+}
+
+// One nibble in each plane represents one original byte. XOR with the
+// repeated pattern byte and OR both planes. A start matches iff all
+// participating bytes have zero mismatch in its nibble.
+fn window(text: &str, start: usize) -> String {
+    let mut f = Filter::default();
+    f.put(start, text).unwrap();
+    let bytes = (start + text.len()).div_ceil(2);
+    let mut parts = Vec::new();
+    for i in 0..bytes {
+        let repeat = |v: u64| split(((v >> (32 + 8 * i)) & 255) * 0x0101_0101_0101_0101);
+        let [x, y] = repeat(f.value[0]);
+        let mask = repeat(f.mask[0])[0];
+        let diff = format!("(((ex ^ {x}u) | (oy ^ {y}u)) & {mask}u)");
+        parts.push(if i == 0 {
+            diff
+        } else {
+            format!("ahead<{i}>({diff})")
+        });
+    }
+    // Ignore lane 1's low half and starts too close to the end.
+    let last = u32::MAX >> (4 * (bytes - 1));
+    format!(
+        "(zero_bytes({}) & uint3(0xffff0000u, 0xffffffffu, {last}u))",
+        parts.join(" | ")
+    )
 }
 
 fn leading(code: &mut String, start: usize) {
@@ -102,9 +156,7 @@ fn leading(code: &mut String, start: usize) {
             uint top = simd_max(run);
             uint first = simd_min(run == top ? tid : 0xffffffffu);
             if (simd_is_first()) {
-                uint slot = atomic_fetch_add_explicit(out, 1u, memory_order_relaxed);
-                atomic_store_explicit(out + 1 + 2*slot, top, memory_order_relaxed);
-                atomic_store_explicit(out + 2 + 2*slot, first, memory_order_relaxed);
+                atomic_fetch_min_explicit(out + top, first, memory_order_relaxed);
             }
         }",
     );
@@ -119,12 +171,8 @@ fn first_round() -> String {
     let mut code = String::new();
     let mut input: [String; 25] = std::array::from_fn(|i| format!("p.base[{i}]"));
     // prepare() already absorbed the static part through theta, rho and pi.
-    for (i, r) in RHO.into_iter().enumerate() {
-        let x = i % 5;
-        if x == 0 || x == 2 || i == 6 {
-            let shift = r + u32::from(x == 0);
-            write!(input[pi(i)], " ^ rol<{shift}>(delta)").unwrap();
-        }
+    for (j, shift) in counter_rotations() {
+        write!(input[j], " ^ rol<{shift}>(delta)").unwrap();
     }
     for (i, s) in input.iter().enumerate() {
         writeln!(code, "Lane i{i} = {s};").unwrap();
@@ -145,7 +193,7 @@ fn rotate(plane: usize, n: u32, operand: impl FnOnce(char) -> String) -> String 
     if shift == 0 {
         val
     } else {
-        format!("rotate({val}, {shift}u)")
+        format!("rol32({val}, {shift}u)")
     }
 }
 

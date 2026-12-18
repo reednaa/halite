@@ -90,7 +90,7 @@ pub struct Cli {
     #[arg(short = 'j', long, default_value_t = 0, help_heading = "Performance")]
     pub threads: usize,
     /// Maximum salts per Metal dispatch.
-    #[arg(long, default_value_t = 4_194_304, help_heading = "Performance")]
+    #[arg(long, default_value_t = Settings::default().gpu_batch, help_heading = "Performance")]
     pub gpu_batch: u32,
     /// Measure real search throughput and continue after matches (default 15s).
     #[arg(long,visible_alias="bench",help_heading="Performance",conflicts_with_all=["resume","checkpoint"])]

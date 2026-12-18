@@ -21,7 +21,7 @@ pub(crate) struct Filter {
 }
 
 impl Filter {
-    fn put(&mut self, start: usize, text: &str) -> Result<()> {
+    pub(crate) fn put(&mut self, start: usize, text: &str) -> Result<()> {
         for (i, c) in text.chars().enumerate() {
             let digit = u64::from(c.to_digit(16).unwrap());
             let nibble = start + i + 8;
@@ -191,18 +191,11 @@ impl Goal {
         }
     }
 
-    pub(crate) fn contains_words(&self) -> Option<[u16; 2]> {
-        if let Kind::Contains(pattern) = &self.0
-            && pattern.len() >= 5
-        {
-            let word = |offset| {
-                u16::from_str_radix(&pattern[offset..offset + 4], 16)
-                    .unwrap()
-                    .swap_bytes()
-            };
-            return Some([word(0), word(1)]);
+    pub(crate) fn inclusion(&self) -> Option<&str> {
+        match &self.0 {
+            Kind::Contains(pattern) => Some(pattern),
+            _ => None,
         }
-        None
     }
 
     pub(crate) fn filters(&self) -> Vec<Filter> {

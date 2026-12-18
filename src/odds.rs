@@ -2,8 +2,8 @@
 //! All tail probabilities are accumulated directly, including very rare
 //! cases where subtracting from 1 would lose every significant bit.
 
-use crate::Rank;
-use std::sync::OnceLock;
+use crate::{Goal, Rank};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 /// Probability of at least one occurrence in the 40-digit address.
 /// Track the longest matching suffix so overlapping occurrences are
@@ -42,44 +42,89 @@ pub(crate) fn contains(pattern: &str) -> f64 {
     hit
 }
 
-/// Enumerate the 2^20 ways to position zero bytes once, then retain just
-/// the distinct scores with their weighted upper-tail probabilities.
-fn table() -> &'static [(u32, f64)] {
-    static ODDS: OnceLock<Vec<(u32, f64)>> = OnceLock::new();
-    ODDS.get_or_init(|| {
-        let mut scores: Vec<u32> = (0..1u32 << 20)
-            .map(|bits| Rank::from_mask(bits).score())
-            .collect();
-        scores.sort_unstable();
-        let mut dist = Vec::new();
-        let mut tail = 0.;
-        while let Some(&score) = scores.last() {
-            let start = scores.partition_point(|&s| s < score);
-            let count = scores.len() - start;
-            let k = (score >> 18) as i32;
-            tail += count as f64 * (1. / 256f64).powi(k) * (255. / 256f64).powi(20 - k);
-            dist.push((score, tail.min(1.)));
-            scores.truncate(start);
+/// Probabilities per salt, including the cost of matching a required prefix.
+/// Construct once per search, outside the mining loop.
+pub struct ZeroOdds(Vec<(u32, f64)>);
+
+impl ZeroOdds {
+    pub fn for_goal(goal: &Goal) -> Option<Self> {
+        goal.is_zeros()
+            .then(|| Self::new(goal.ranked_prefix().unwrap()))
+    }
+
+    fn new(prefix: &str) -> Self {
+        let prefix_chance = 16f64.powi(-(prefix.len() as i32));
+        let fixed = prefix.len().div_ceil(2);
+        let free = 20 - fixed;
+        let mut mask = 0u32;
+        for (i, byte) in prefix.as_bytes().chunks_exact(2).enumerate() {
+            if byte == b"00" {
+                mask |= 1 << i;
+            }
         }
-        dist.reverse();
-        dist
-    })
+        let mut mass = BTreeMap::<u32, f64>::new();
+        let mut add = |bits: u32, weight: f64| {
+            // Count identical scores before weighting, so even the most
+            // common scores require just one floating point addition.
+            let mut scores: Vec<u32> = (0..1u32 << free)
+                .map(|suffix| Rank::from_mask(bits | (suffix << fixed)).score())
+                .collect();
+            scores.sort_unstable();
+            while let Some(&score) = scores.last() {
+                let start = scores.partition_point(|&s| s < score);
+                let count = scores.len() - start;
+                let k = ((score >> 18) - bits.count_ones()) as i32;
+                *mass.entry(score).or_default() += weight
+                    * count as f64
+                    * (1. / 256f64).powi(k)
+                    * (255. / 256f64).powi(free as i32 - k);
+                scores.truncate(start);
+            }
+        };
+        if prefix.len() % 2 == 1 && prefix.ends_with('0') {
+            // The low nibble of this byte is still free. Include both
+            // layouts because the byte can join runs across the boundary.
+            add(mask, 15. / 16.);
+            add(mask | (1 << (fixed - 1)), 1. / 16.);
+        } else {
+            add(mask, 1.);
+        }
+        let mut tail = 0.;
+        for p in mass.values_mut().rev() {
+            tail += *p;
+            *p = prefix_chance * tail.min(1.);
+        }
+        Self(mass.into_iter().collect())
+    }
+
+    pub fn at_least(&self, n: u8) -> f64 {
+        self.tail(u32::from(n) << 18)
+    }
+
+    pub fn better(&self, rank: Rank) -> f64 {
+        self.tail(rank.score() + 1)
+    }
+
+    fn tail(&self, min_score: u32) -> f64 {
+        self.0
+            .get(self.0.partition_point(|&(s, _)| s < min_score))
+            .map_or(0., |x| x.1)
+    }
+}
+
+fn table() -> &'static ZeroOdds {
+    static ODDS: OnceLock<ZeroOdds> = OnceLock::new();
+    ODDS.get_or_init(|| ZeroOdds::new(""))
 }
 
 /// Probability of at least `n` zero bytes, regardless of layout.
 pub fn at_least(n: u8) -> f64 {
-    tail(u32::from(n) << 18)
+    table().at_least(n)
 }
 
 /// Probability of a strictly better zero-byte ranking in one trial.
 pub fn better(rank: Rank) -> f64 {
-    tail(rank.score() + 1)
-}
-
-fn tail(min_score: u32) -> f64 {
-    let t = table();
-    t.get(t.partition_point(|&(s, _)| s < min_score))
-        .map_or(0., |x| x.1)
+    table().better(rank)
 }
 
 #[cfg(test)]
@@ -92,6 +137,41 @@ mod tests {
         assert_eq!(contains(&"f".repeat(40)), 2f64.powi(-160));
         assert!(contains("aaaa") < contains("abcd"));
         assert_eq!(contains(&"0".repeat(39)), 31. * 2f64.powi(-160));
+    }
+
+    #[test]
+    fn ranked_prefix_probabilities_match_exhaustive_suffixes() {
+        // A partially constrained byte can connect the fixed run to a
+        // trailing zero. Enumerate all free digits independently.
+        for end in ["", "0", "a", "00", "0a0", "a0a", "0000"] {
+            let prefix = format!("{}0000{end}", "ab".repeat(16));
+            let goal = Goal::most_zeros(Some(&prefix)).unwrap();
+            let odds = ZeroOdds::for_goal(&goal).unwrap();
+            let digits = 40 - prefix.len();
+            let mut scores = BTreeMap::<Rank, usize>::new();
+            for n in 0..1u32 << (4 * digits) {
+                let mut text = prefix.clone();
+                if digits > 0 {
+                    text.push_str(&format!("{n:0digits$x}"));
+                }
+                let bytes = hex::decode(text).unwrap().try_into().unwrap();
+                *scores.entry(Rank::of(&bytes)).or_default() += 1;
+            }
+            let chance = |n: usize| n as f64 * 2f64.powi(-160);
+            for n in 0..=5 {
+                let count = scores
+                    .iter()
+                    .filter(|(r, _)| r.total >= n)
+                    .map(|(_, c)| *c)
+                    .sum();
+                assert_eq!(odds.at_least(n), chance(count), "{prefix} n={n}");
+            }
+            let mut higher = 0;
+            for (&rank, &count) in scores.iter().rev() {
+                assert_eq!(odds.better(rank), chance(higher), "{prefix} {rank:?}");
+                higher += count;
+            }
+        }
     }
     #[test]
     fn exhaustive_layouts() {

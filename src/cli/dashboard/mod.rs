@@ -65,6 +65,7 @@ struct View {
     cpu: usize,
     gpu: String,
     chance: Option<f64>,
+    zeros: Option<odds::ZeroOdds>,
 }
 
 impl Dashboard {
@@ -77,10 +78,7 @@ impl Dashboard {
             return Ok(None);
         }
         let chance = plan.goal.probability();
-        // Warm up the score distribution before the mining timer starts.
-        if plan.goal.is_zeros() && plan.goal.ranked_prefix() == Some("") {
-            let _ = odds::at_least(1);
-        }
+        let zeros = odds::ZeroOdds::for_goal(&plan.goal);
         let screen = Screen::enter()?;
         Ok(Some(Self {
             _screen: screen,
@@ -95,6 +93,7 @@ impl Dashboard {
                 cpu: miner.threads(),
                 gpu: miner.gpu_name().unwrap_or_else(|| "off".into()),
                 chance,
+                zeros,
             },
         }))
     }
@@ -119,7 +118,11 @@ impl Dashboard {
                         return Ok(Action::Stop);
                     }
                     KeyCode::Char(' ' | 'p' | 'P') => {
-                        action = Action::TogglePause;
+                        action = if action == Action::TogglePause {
+                            Action::Continue
+                        } else {
+                            Action::TogglePause
+                        };
                         self.last = None;
                     }
                     KeyCode::Char(c @ ('s' | 'a')) => {
@@ -147,6 +150,11 @@ impl Dashboard {
                 },
                 _ => {}
             }
+        }
+        // The engine applies a pause after this callback. Redraw on the
+        // next tick with the updated state instead of painting stale data.
+        if action == Action::TogglePause {
+            return Ok(action);
         }
         if self
             .last
@@ -354,7 +362,16 @@ impl View {
         }
         let probability = if let Some(chance) = self.chance {
             stats::odds("Match", chance, now)
-        } else if plan.goal.is_leading() {
+        } else if let Some(zeros) = &self.zeros {
+            if let Some(target) = plan.limits.stop_zeros {
+                stats::odds("Target", zeros.at_least(target), now)
+            } else if p.best.is_none() && plan.goal.ranked_prefix() != Some("") {
+                stats::odds("Prefix", zeros.at_least(0), now)
+            } else {
+                let rank = p.best.map(|r| r.rank).unwrap_or_default();
+                stats::odds("Better rank", zeros.better(rank), now)
+            }
+        } else {
             let prefix = plan.goal.ranked_prefix().unwrap().len();
             let digits = prefix
                 + p.best
@@ -372,16 +389,6 @@ impl View {
                     now,
                 )
             }
-        } else if let Some(prefix) = plan.goal.ranked_prefix().filter(|s| !s.is_empty()) {
-            stats::odds("Prefix", 16f64.powi(-(prefix.len() as i32)), now)
-        } else if let Some(target) = plan.limits.stop_zeros {
-            stats::odds("Target", odds::at_least(target), now)
-        } else {
-            stats::odds(
-                "Better rank",
-                odds::better(p.best.map(|r| r.rank).unwrap_or_default()),
-                now,
-            )
         };
         f.put(0, 12, Muted, &probability);
         f.rule(13);
@@ -478,6 +485,7 @@ mod tests {
             cpu: 10,
             gpu: "Apple M1 Pro".into(),
             chance: None,
+            zeros: odds::ZeroOdds::for_goal(&plan.goal),
         };
         v.stats.sample(&p);
         for (w, h) in [
