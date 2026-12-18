@@ -83,3 +83,42 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" *.tar.gz*
         env:
           GH_TOKEN: ${{ github.token }}
+
+  homebrew:
+    needs: github-release
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: reednaa/homebrew-tap
+          ref: main
+          ssh-key: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: apple-silicon
+          path: dist
+      - name: Update Halite formula
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          formula=Formula/halite.rb
+          ruby -rdigest - "$version" "$formula" <<'RUBY'
+          version, path = ARGV
+          formula = File.read(path)
+          current = formula.match(/^  version "(\d+\.\d+\.\d+)"$/)[1]
+          if Gem::Version.new(version) > Gem::Version.new(current)
+            archive = "halite-#{version}-aarch64-apple-darwin.tar.gz"
+            digest = Digest::SHA256.file("dist/#{archive}").hexdigest
+            formula.sub!(/^  url .*$/, %(  url "https://github.com/reednaa/halite/releases/download/v#{version}/#{archive}")) or abort "Missing URL"
+            formula.sub!(/^  version .*$/, %(  version "#{version}"))
+            formula.sub!(/^  sha256 .*$/, %(  sha256 "#{digest}")) or abort "Missing checksum"
+            File.write(path, formula)
+          end
+          RUBY
+          if git diff --quiet -- "$formula"; then exit 0; fi
+          ruby -c "$formula"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update Halite to $version" -- "$formula"
+          git push origin HEAD:main
