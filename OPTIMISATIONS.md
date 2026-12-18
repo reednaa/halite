@@ -175,16 +175,84 @@ Rates are in MH/s (millions of completed salts per second). Compare results with
 - **Keep 25 ms polling.** Measured SIGINT to process exit 13 times per setting with two commands in flight. For 2²¹, 2²² and 2²³ salts per command, median latency fell from 44.33, 46.63 and 62.70 ms at 100 ms polling to 27.88, 26.02 and 48.09 ms.
 - **Release trade-off.** Thirteen trials per build and stop method. The selected defaults cut median SIGINT-to-exit latency from 50.54 to 35.16 ms. Median time past a requested duration increased from 11.75 to 18.60 ms. The largest observed overrun decreased from 28.15 to 23.08 ms.
 
+## Apple Silicon follow-up
+
+The control is the release build of `df6c7d4` on the same M1 Pro. Compare shuffled trials within each workload. Check completed work, winning counter, address and score against the control before accepting a result.
+
+### Final comparison
+
+- **Keep the fixed-lane NEON probe and skip empty short-pattern pairs.** Five shuffled runs per binary and workload, 2²⁸ salts on CPU and 2³⁰ combined. All 100 runs matched the reference result and completed the full range. Values are medians in MH/s. Thermal state changed between workloads. CPU improvements were repeatable for targeted searches. Combined differences were small. The default most-zeros rate was effectively unchanged. These short trials do not replace the sustained comparison above.
+
+  | Search | CPU before | CPU after | Change | Combined before | Combined after | Change |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Prefix `deadbeefcafebabe` | 142.04 | 147.60 | +3.9% | 434.37 | 438.74 | +1.0% |
+  | Leading zero digits | 128.67 | 135.76 | +5.5% | 427.99 | 430.18 | +0.5% |
+  | Contains `cafe` | 126.83 | 130.20 | +2.7% | 418.68 | 421.69 | +0.7% |
+  | Prefix `b17`, postfix `c01` | 129.26 | 133.17 | +3.0% | 429.85 | 431.52 | +0.4% |
+  | Most zero bytes | 133.54 | 133.39 | -0.1% | 440.19 | 440.36 | +0.0% |
+
+### Metal
+
+- **Keep three rounds and descending lanes.** Screened 54 shader configurations plus the release control, three shuffled trials of 2²⁷ salts each. All returned the control winner. Median MH/s below. The unmodified binary reached 326.02. Row schedules preserve inputs in separate destinations and [early parity](https://keccak.team/files/Keccak-implementation-3.2.pdf#page=17) includes iota. The first three early-parity variants below also fuse rho/pi and chi by row.
+
+  | Schedule | One round | Two | Three | Four |
+  | --- | ---: | ---: | ---: | ---: |
+  | Control | 322.48 | 323.77 | 326.16 | 311.66 |
+  | Early parity | 290.12 | 301.20 | 294.16 | 283.16 |
+  | Early parity, reverse rows | 276.03 | 299.49 | 297.64 | 282.97 |
+  | Early parity, separate planes | 285.30 | 313.30 | 304.55 | 307.74 |
+  | Row-wise only | | 323.28 | 311.43 | |
+  | Reverse rows only | | 323.55 | 314.73 | |
+  | Column-wise theta | | 318.48 | 307.81 | |
+  | Cyclic column order | | 313.03 | 304.70 | |
+  | All deltas before columns | | 313.86 | 307.40 | |
+  | Carry parity between rounds | | 313.59 | 293.52 | |
+  | Rolling parity | | 313.22 | 294.31 | |
+  | Balanced XOR tree | | 323.87 | 326.09 | |
+  | SIMD ballot | | 321.67 | 326.70 | |
+
+- **Keep one salt per thread.** With two/three rounds, sequential invocations processing 2, 4 or 8 salts reached 316.67/299.40, 310.98/292.51 and 311.93/286.58. Two concurrent states reached 68.20/87.11 with separate round bodies and 61.36/83.33 with alternating statements. Fixed aligned grids only.
+- **Keep the automatic compiler limit.** With two/three rounds, limits of 384, 512, 576, 640 and 704 reached 323.68/325.44, 324.06/324.47, 313.75/306.94, 273.67/280.00 and 177.04/170.80. The ballot advantage over the three-round control was only 0.17% in this short screen.
+- **Keep 128 threads per group.** With the three-round wide-shift shader and 2²⁸ salts, three shuffled trials gave 326.38 at 128. The best was 327.80 at 448 (+0.44%). Also screened 64, 96, 160, 192, 224, 256, 320, 352, 384 and 512. Medians ranged from 323.07 to 327.80.
+- **Compilation.** The one-round control reported a 640-thread limit, versus 576 with row-wise early parity. Two and three rounds both reported 512, falling to 384 for two interleaved hashes. These are pipeline limits, not measured occupancy. The MSL compiler rejected `simd_vote::get_mask()` and a direct cast to `uint`. Conversion through `ulong` compiled.
+- **Exclude 64-bit atomic ranking on M1.** [Apple's feature tables](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) list M1 as Apple7. Atomic ulong min/max requires Apple8 on macOS or Apple9+. For M1, screened a 32-bit key per 512 salts, with a biased 23-bit score and nine inverted offset bits. Biasing the score preserves qualifying zero-score matches.
+- **Keep CPU tie-breaking.** Metal full ranks matched the CPU for all 2²⁰ zero-byte layouts. Both 32-bit variants matched the control on 1, 31, 33, 512, 513, 1,025, 65,536 and 4,194,304 salts with no prefix, `a` and `b17c01`. Five shuffled GPU trials of 2²⁹ salts without a prefix yielded 326.81 for the control, 320.43 with one atomic per qualifying SIMD group and 320.18 with individual atomics. Both save buffer capacity but cost about 2% throughput.
+
+### CPU and scheduling
+
+- **Keep the NEON fixed-lane probe.** Select the lane with the most constrained bits once per batch, including any mandatory leading zero digits. Reject all eight candidates together when none matches. Survivors still go through the complete check. Five shuffled 2²⁸-salt trials per search. The specialised variants also used the probe.
+
+  | CPU workload | Control | Probe | Five specialised loops |
+  | --- | ---: | ---: | ---: |
+  | Prefix `deadbeefcafebabe` | 142.46 | 148.40 | 147.54 |
+  | Prefix `b17`, postfix `c01` | 141.64 | 148.46 | 148.74 |
+  | Leading zero digits | 138.18 | 147.65 | 147.61 |
+  | Contains `cafe` | 136.59 | 135.49 | 140.50 |
+  | Contains `deadbeef` | 143.36 | 143.23 | 143.75 |
+
+- **CPU scheduling and setup.** Five shuffled trials per column for most zero bytes, 2²⁵ salts with one worker and 2²⁸ with ten. All experimental builds included the probe. Moving three independent EOR3 operations before the final two chi rows did not help. A four-block wrapper increased binary size and lost throughput. The preparation cache was thread-local, keyed by job and high counter.
+
+  | Variant | One worker | Ten workers |
+  | --- | ---: | ---: |
+  | Control | 18.45 | 148.46 |
+  | Probe | 18.45 | 148.55 |
+  | Early EOR3 | 18.43 | 147.95 |
+  | Critical path, vector only | 18.47 | 148.97 |
+  | Critical path, both streams | 18.48 | 149.81 |
+  | Latency scheduling | 18.47 | 148.60 |
+  | Specialised loops | 18.46 | 148.78 |
+  | Four blocks per call | 18.34 | 143.30 |
+  | Prepared state cache | 18.42 | 148.31 |
+
+- **Prefer skipping empty short-pattern pairs.** Compressing byte masks with SHRN gave 136.28 for `cafe` versus 136.59 for the original. A second screen (five trials of 2²⁸) reached 137.46 for both the control and probe, 140.83 skipping pairs with no matches before unpacking, 140.99 with a dedicated short loop and 142.15 with five specialised loops. The small extra gain did not justify separate implementations.
+- **Keep the current build profile and instruction order.** Trained LLVM PGO on 2²⁴ CPU salts each for most zeros, leading zeros, prefix and short/long inclusion. Five trials of 2²⁸ gave 149.16 vs 147.88 for the untrained probe on most zeros and 138.30 vs 137.46 for short inclusion. In five shuffled combined trials of 2³⁰ salts the original reached 444.44, probe 443.35, PGO 445.46 and critical-path scheduling of both streams 440.11. The small CPU gains did not translate into convincing combined improvements.
+- **Keep inherited QoS and CPU batches of 2¹⁶.** In that combined sweep the configurable control gave 446.23. User-initiated Metal submission reached 447.12, utility CPU workers 388.07 and both priority changes 386.27. With default priorities, CPU batch exponents 12/14/15/17/18 gave 445.84/445.98/444.94/444.26/446.59. Temperature rose during the sweep and differences below 1% are inconclusive.
+
 ## Pending experiments
 
 Move each result to its component above. Record the configuration, control, measurement and decision, including failed or inconclusive attempts. Repeat a discarded approach only if the hardware, toolchain, workload or implementation changes enough to warrant it.
 
-- [ ] **Metal scheduling with wide shifts.** The one-round variant now reports a 640-thread pipeline limit, up from 576 with native rotates. Recheck compiler limits and group sizes for one to three rounds. Try row-wise rho and chi, column-wise theta and carrying column parities between rounds.
-- [ ] **Multiple salts per Metal thread.** Compare two, four or eight sequential hashes and two interleaved hashes per invocation. Keep ranges and output capacity identical. Check register pressure.
-- [ ] **Compact full ranks on Metal.** Prototyped a 32-bit maximum per 512 salts (23 score bits and nine offset bits) and one 64-bit maximum per dispatch. The host compiled. GPU support, exact ranking and throughput remain untested. Include initial dispatch cost and prefixes that permit zero-score matches.
-- [ ] **CPU block rejection for fixed patterns.** Probe the most constrained lane of a prefix, postfix or both ends across eight addresses before unpacking. For leading zeros compare the first lane with the minimum run.
-- [ ] **CPU batch size.** Compare 2¹² through 2¹⁸ salts per batch on CPU alone and with Metal. Measure the cost of more frequent locking alongside stop latency.
-- [ ] **Worker scheduling priority.** Compare inherited macOS priority with a user-initiated Metal submission thread and utility-priority CPU workers, separately and together.
+- [ ] **CPU batch size.** Combined throughput screened above. Remaining comparisons are CPU-only throughput and stop latency across batch sizes.
 - [ ] **Ranking table setup.** The dashboard sorts up to 2²⁰ zero-byte layouts before mining. Compare merging identical partial ranks after each byte. Measure startup separately from throughput.
 
 ## Measurement conditions

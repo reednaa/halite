@@ -93,6 +93,19 @@ pub(super) fn unpack(pair: Pair) -> [[u64; 3]; 2] {
     }
 }
 
+#[inline(always)]
+pub(super) fn any_match(pairs: &[Pair; 4], lane: usize, mask: u64, value: u64) -> bool {
+    // SAFETY: NEON is enabled. Each comparison produces all ones or all
+    // zeros in each 64-bit half, so a byte maximum detects either match.
+    unsafe {
+        let mask = vdupq_n_u64(mask);
+        let value = vdupq_n_u64(value);
+        let [a, b, c, d] = pairs.map(|p| vceqq_u64(vandq_u64(p[lane], mask), value));
+        let hits = vorrq_u64(vorrq_u64(a, b), vorrq_u64(c, d));
+        vmaxvq_u8(vreinterpretq_u8_u64(hits)) != 0
+    }
+}
+
 /// Reject the whole block if even the sum over all eight addresses falls
 /// short. Each byte contributes at most one, so the sum fits in a byte.
 #[inline(always)]

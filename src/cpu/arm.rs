@@ -38,6 +38,24 @@ pub struct Cpu {
 }
 
 impl Cpu {
+    // A single necessary lane comparison can reject all eight candidates
+    // before any address is unpacked. Inclusion has multiple possible
+    // alignments and uses its own prefilter instead.
+    fn probe(&self, floor: u32) -> Option<(usize, u64, u64)> {
+        if self.contains.is_some() {
+            return None;
+        }
+        let mut filter = self.filters.first().copied().unwrap_or_default();
+        if self.goal.is_leading() && floor != 0 {
+            let start = self.goal.ranked_prefix().unwrap().len();
+            let zeros = "0000000000000000000000000000000000000000";
+            let digits = (floor as usize).min(zeros.len() - start);
+            filter.put(start, &zeros[..digits]).unwrap();
+        }
+        let i = (0..3).max_by_key(|&i| filter.mask[i].count_ones()).unwrap();
+        (filter.mask[i] != 0).then_some((i, filter.mask[i], filter.value[i]))
+    }
+
     pub fn new(job: Job, goal: &Goal) -> Self {
         Self {
             job,
@@ -52,6 +70,7 @@ impl Cpu {
         let mut best = None;
         let mut threshold = floor;
         let count_zeros = self.filters.is_empty() && self.goal.is_zeros();
+        let probe = self.probe(floor);
         if count_zeros && floor == 0 {
             best = Some(Candidate {
                 counter: batch.start,
@@ -64,9 +83,20 @@ impl Cpu {
             if count_zeros && neon::zeros(pairs) < ((threshold >> 18) as u8).max(1) {
                 continue;
             }
+            if let Some((lane, mask, value)) = probe
+                && !neon::any_match(pairs, lane, mask, value)
+            {
+                continue;
+            }
             for (row, &pair) in pairs.iter().enumerate() {
                 let hits = match &self.contains {
-                    Some(Inclusion::Short(short)) => Some(short.matches(pair)),
+                    Some(Inclusion::Short(short)) => {
+                        let hits = short.matches(pair);
+                        if hits == [false; 2] {
+                            continue;
+                        }
+                        Some(hits)
+                    }
                     Some(Inclusion::Words(words)) if !neon::possible(pair, *words) => continue,
                     _ => None,
                 };
@@ -117,6 +147,31 @@ mod tests {
                 init_code_hash: keccak256(&[0]),
             },
             salt_prefix: [0; 24],
+        }
+    }
+
+    #[test]
+    fn probe_accepts_every_matching_lane_and_leading_floor() {
+        let job = demo();
+        let mut block = neon::Block::new(prepare(&job, 0));
+        let pairs = block.hash(0);
+        for (row, pair) in pairs.iter().enumerate() {
+            for (half, lanes) in neon::unpack(*pair).into_iter().enumerate() {
+                let counter = (2 * row + half) as u64;
+                let text = hex::encode(job.address(counter));
+                for n in 1..=40 {
+                    for goal in [
+                        Goal::ends(Some(&text[..n]), None).unwrap(),
+                        Goal::ends(None, Some(&text[40 - n..])).unwrap(),
+                        Goal::most_leading_zeros(Some(&text[..n])).unwrap(),
+                    ] {
+                        let floor = goal.score(&address(lanes));
+                        let (i, mask, value) = Cpu::new(job, &goal).probe(floor).unwrap();
+                        assert_eq!(lanes[i] & mask, value);
+                        assert!(neon::any_match(pairs, i, mask, value));
+                    }
+                }
+            }
         }
     }
 
