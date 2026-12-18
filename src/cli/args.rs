@@ -1,7 +1,9 @@
+use super::factory::FactoryOptions;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, ValueEnum};
 use halite::{
-    Address, AddressMask, Deployment, FOUNDRY, Goal, Job, Salt,
+    Address, AddressMask, CREATE3_PROXY_HASH, CREATEX, Deployment, FOUNDRY, Factory, FactoryJob,
+    Goal, Salt,
     engine::{Backend, Limits, Settings},
     keccak256,
 };
@@ -41,15 +43,16 @@ pub enum Theme {
 }
 
 #[derive(Debug, Parser)]
-#[command(name="halite",arg_required_else_help=true,version,about="Mine EVM CREATE2 addresses on Apple Silicon",long_about=None,
+#[command(name="halite",arg_required_else_help=true,version,about="Mine EVM CREATE2 and CREATE3 addresses on Apple Silicon",long_about=None,
 after_help="Examples
   halite --init-code 0x60006000f3 --prefix cafe --postfix 0
   halite --init-code-hash <32-BYTE-HEX> --contains 12345
   halite --init-code-file init.hex --most-zeros --checkpoint run.json
+  halite --createx --create3 --chain-id 1 --prefix cafe
   halite --resume run.json
   halite --benchmark --seconds 30
 
-Use the complete creation bytecode with constructor arguments. Searches are local.
+For CREATE2, include constructor arguments in the creation bytecode. Searches are local.
 In a terminal, Space pauses and q stops after finishing work already submitted.")]
 pub struct Cli {
     /// Complete init code, including any ABI-encoded constructor arguments.
@@ -80,7 +83,12 @@ pub struct Cli {
     /// Address executing CREATE2 [default: Foundry 0x4e59b44847b379578588920ca78fbf26c0b4956c].
     #[arg(short = 'd', long, value_name = "ADDRESS", help_heading = "Deployment")]
     pub deployer: Option<String>,
-    /// Compute one address without mining. Provide a 32-byte salt in hex.
+    #[command(flatten)]
+    pub factory: FactoryOptions,
+    /// Override the CREATE3 proxy init-code hash (default Solmate/Solady).
+    #[arg(long, value_name = "HASH", requires = "create3", conflicts_with_all = ["createx", "input", "resume", "mock"], help_heading = "Deployment")]
+    pub proxy_init_code_hash: Option<String>,
+    /// Compute one address without mining. Provide the raw 32-byte factory salt in hex.
     #[arg(long,value_name="HEX",help_heading="Deployment",conflicts_with_all=["benchmark","resume","checkpoint","salt_prefix","start","stop_zeros","seconds","attempts","output"])]
     pub salt: Option<String>,
 
@@ -89,10 +97,10 @@ pub struct Cli {
     /// Stop when an address has at least this many zero bytes.
     #[arg(long,value_name="N",value_parser=clap::value_parser!(u8).range(1..=20),help_heading="Search",conflicts_with_all=["postfix","contains","benchmark","most_leading_zeros"])]
     pub stop_zeros: Option<u8>,
-    /// Fixed first 0..24 salt bytes, right-padded with zeros. Default is random.
-    #[arg(long, alias = "caller", value_name = "HEX", help_heading = "Search")]
+    /// Fix the first 0..24 raw salt bytes. CreateX reserves its protection fields.
+    #[arg(long, value_name = "HEX", help_heading = "Search")]
     pub salt_prefix: Option<String>,
-    /// First 64-bit counter (decimal or 0x). Implies a zero prefix unless supplied.
+    /// First 64-bit counter (decimal or 0x). Zeros unspecified salt bytes.
     #[arg(long,value_name="N",value_parser=counter,help_heading="Search")]
     pub start: Option<u64>,
     /// Stop after searching this many distinct salts.
@@ -344,14 +352,34 @@ impl Cli {
         }
     }
 
-    pub fn deployment(&self) -> Result<Deployment> {
+    fn factory(&self) -> Result<Factory> {
+        ensure!(
+            !self.factory.create3 || self.factory.createx || self.deployer.is_some(),
+            "--create3 requires the factory address via --deployer or --createx"
+        );
+        if !self.factory.createx && self.factory.caller.is_some() {
+            ensure!(
+                self.salt.is_none() && self.salt_prefix.is_none(),
+                "outside CreateX, --caller is an alias for --salt-prefix and conflicts with --salt and --salt-prefix"
+            );
+        }
         let deployer: Address = self
             .deployer
             .as_deref()
             .map(|d| fixed("deployer", d))
             .transpose()?
-            .unwrap_or(FOUNDRY);
-        let init_code_hash = if let Some(h) = &self.init_code_hash {
+            .unwrap_or(if self.factory.createx {
+                CREATEX
+            } else {
+                FOUNDRY
+            });
+        let init_code_hash = if self.factory.create3 {
+            self.proxy_init_code_hash
+                .as_deref()
+                .map(|h| fixed("proxy init code hash", h))
+                .transpose()?
+                .unwrap_or(CREATE3_PROXY_HASH)
+        } else if let Some(h) = &self.init_code_hash {
             fixed("init code hash", h)?
         } else if let Some(hex) = &self.init_code {
             keccak256(&decode("init code", hex)?)
@@ -371,33 +399,36 @@ impl Cli {
         } else {
             bail!("provide --init-code, --init-code-hash or --init-code-file (or use --benchmark)")
         };
-        Ok(Deployment {
+        self.factory.resolve(Deployment {
             deployer,
             init_code_hash,
         })
     }
 
-    pub fn job(&self) -> Result<Job> {
-        let deployment = self.deployment()?;
-        let mut salt_prefix = [0; 24];
-        if let Some(s) = &self.salt_prefix {
+    pub fn job(&self) -> Result<FactoryJob> {
+        let factory = self.factory()?;
+        let mut salt_prefix = factory.derivation.salt_prefix();
+        let prefix = if self.factory.createx {
+            self.salt_prefix.as_ref()
+        } else {
+            self.salt_prefix.as_ref().or(self.factory.caller.as_ref())
+        };
+        if let Some(s) = prefix {
             let prefix = decode("salt prefix", s)?;
             ensure!(prefix.len() <= 24, "salt prefix must be at most 24 bytes");
             salt_prefix[..prefix.len()].copy_from_slice(&prefix);
         } else if self.start.is_none() && !self.benchmark {
-            getrandom::fill(&mut salt_prefix)
+            let reserved = if self.factory.createx { 21 } else { 0 };
+            getrandom::fill(&mut salt_prefix[reserved..])
                 .map_err(|e| anyhow::anyhow!("random salt prefix: {e}"))?;
         }
-        Ok(Job {
-            deployment,
-            salt_prefix,
-        })
+        factory.job(salt_prefix)
     }
 
-    pub fn verify(&self) -> Result<Option<(Deployment, Salt)>> {
+    pub fn verify(&self) -> Result<Option<(Factory, Salt)>> {
         self.salt
             .as_deref()
-            .map(|s| Ok((self.deployment()?, fixed("salt", s)?)))
+            .map(|s| Ok((self.factory()?, fixed("salt", s)?)))
             .transpose()
     }
 

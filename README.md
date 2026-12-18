@@ -1,6 +1,6 @@
 # Halite
 
-High-performance CREATE2 salt mining for Apple Silicon.
+High-performance CREATE2 and CREATE3 salt mining for Apple Silicon, with [CreateX and custom factory support](#create3-and-factory-salts).
 
 Halite runs locally on macOS. On Apple Silicon the default search runs ARM CPU workers and a Metal compute shader concurrently. It prints a checksummed address, a 32-byte salt and a command to verify the result with Foundry. It never signs, broadcasts or deploys anything.
 
@@ -48,6 +48,24 @@ The prefix helper starts at zero with a zero-filled 24-byte salt prefix.
 It blocks until a match or counter exhaustion. Use `halite::engine::Miner`
 for attempt limits, timeouts, custom salt prefixes and progress callbacks.
 
+For a custom factory, pass a `Factory` to the same prefix helper. Use `factory.job(prefix)?` for bounded searches with `halite::engine::Miner`.
+
+```rust
+use halite::{CREATEX, Factory, SaltDerivation};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let factory = Factory::create3(CREATEX).with_derivation(SaltDerivation::CreateX {
+        caller: Some([0x11; 20]),
+        chain_id: None,
+    });
+    let prefix = factory.derivation.salt_prefix();
+    let job = factory.job(prefix)?;
+    let raw_salt = job.salt(42);
+    assert_eq!(job.factory().address(&raw_salt)?, job.address(42));
+    Ok(())
+}
+```
+
 ## Benchmarked on Apple M1 Pro
 
 ### CREATE2 prefix search
@@ -80,7 +98,7 @@ halite --help
 halite --benchmark --backend both --seconds 30
 ```
 
-The benchmark uses one byte of demo init code (`0x00`), a zero salt prefix and counter 0 unless overridden. It searches real salts and keeps going after a match. The default duration is 15 seconds if you give no limit. Timing excludes pipeline compilation and includes finishing submitted batches.
+The default CREATE2 benchmark uses one byte of demo init code (`0x00`), a zero salt prefix and counter 0 unless overridden. It searches real salts and keeps going after a match. The default duration is 15 seconds if you give no limit. Timing excludes pipeline compilation and includes finishing submitted batches.
 
 Try a reproducible search with sample bytecode.
 
@@ -124,6 +142,61 @@ Use the full salt from the result with the same deployer and exact init code. Th
 
 See [EIP-1014](https://eips.ethereum.org/EIPS/eip-1014), [Foundry deterministic deployments](https://www.getfoundry.sh/guides/deterministic-deployments-using-create2/) and [cast create2](https://www.getfoundry.sh/reference/cast/create2).
 
+## CREATE3 and factory salts
+
+Choose the deployment method and the factory's salt rule independently. All modes support CPU, Metal, ranking, pattern searches, checkpoints and single-address checks with `--salt`.
+
+**Use the raw salt when calling the factory.** Halite prints it as `Salt`, copies it with `s` and saves it as `best.salt`. A factory that hashes its input passes a different value to CREATE2. Halite shows that value as `Effective` and `best.effective_salt`. The Foundry verification command uses the effective salt.
+
+### CREATE3
+
+Pass the address of the contract that deploys the proxy. The following example uses a placeholder factory address.
+
+```sh
+factory=0x1111111111111111111111111111111111111111
+halite --create3 --deployer "$factory" --prefix cafe
+```
+
+Halite computes the CREATE2 proxy address and then the address of its first CREATE at nonce 1. It scores the final address. The proxy appears separately as `best.proxy`. The target bytecode has no effect, so omit the `--init-code` options.
+
+The default proxy matches [Solady](https://github.com/Vectorized/solady/blob/main/src/utils/CREATE3.sol), Solmate and CreateX. For another nonce-one proxy, supply `--proxy-init-code-hash` with the Keccak-256 hash of its creation bytecode. If your factory also transforms the salt, select the matching rule below.
+
+### CreateX
+
+`--createx` uses [CreateX](https://github.com/pcaversaccio/createx)'s explicit-salt entry points at `0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed`. Override the address with `--deployer` for another deployment. Use `--caller` for the address CreateX actually sees as `msg.sender`, which may be another contract. Use `--chain-id` for cross-chain protection.
+
+```sh
+caller=0x1111111111111111111111111111111111111111
+halite --createx --init-code 0x6001600c60003960016000f300 --caller "$caller" --prefix cafe
+halite --createx --create3 --caller "$caller" --chain-id 8453 --prefix cafe
+```
+
+Halite builds the first 21 raw salt bytes and applies [CreateX's guard](https://github.com/pcaversaccio/createx/blob/main/src/CreateX.sol#L833-L857). Each row hashes the listed ABI words with Keccak-256.
+
+| Options with `--createx` | First 20 bytes | Byte 21 | Hash input |
+| --- | --- | --- | --- |
+| None | Zero | `00` | `abi.encode(salt)` |
+| `--caller` | Caller | `00` | `abi.encode(caller, salt)` |
+| `--chain-id` | Zero | `01` | `abi.encode(chainId, salt)` |
+| Both | Caller | `01` | `abi.encode(caller, chainId, salt)` |
+
+The remaining 11 bytes contain three random bytes and the eight-byte counter. An explicit `--start` zeros those three bytes. A supplied `--salt-prefix` starts at byte one and must preserve the selected protections. To verify a raw salt, repeat the same caller and chain options. With neither option, Halite assumes any nonzero sender field differs from the actual caller and applies the unprotected rule. Halite does not predict CreateX's block-dependent, automatically generated salts.
+
+### Custom salt derivation
+
+For `keccak256(abi.encodePacked(fixedBytes, salt))`, supply the exact fixed bytes as hex with `--salt-hash-prefix` (alias `--derive-salt`). Use `0x` for `keccak256(salt)`. This works with CREATE2 or CREATE3. The separate `--salt-prefix` option still fixes bytes **inside** the raw salt.
+
+```sh
+# keccak256(abi.encodePacked(msg.sender, salt)) uses 20 address bytes.
+halite --create3 --deployer "$factory" --salt-hash-prefix "$caller" --prefix cafe
+
+# keccak256(abi.encode(msg.sender, salt)) uses a 32-byte address word.
+word=$(cast abi-encode 'f(address)' "$caller")
+halite --deployer "$factory" --init-code 0x60006000f3 --salt-hash-prefix "$word" --prefix cafe
+```
+
+The prefix accepts any number of complete bytes. Halite absorbs constant Keccak blocks before the search and keeps intermediate digests on the selected device. Plain CREATE2 takes one permutation per candidate. Standard CREATE3 and short derived-salt CREATE2 take two. Combining CREATE3 with a short derived salt takes three. A counter that fills or crosses a Keccak rate block needs one additional permutation. Reported rates count **salts per second** in every mode.
+
 ## Search modes
 
 `--prefix`, `--postfix` and `--contains` accept 1–40 hex digits. `--pattern` also accepts `?` as a single-digit wildcard. All four allow an optional `0x`, ignore case and accept odd lengths. `--contains` checks every starting digit, including the second half of a byte.
@@ -149,7 +222,7 @@ By default, searches for a specific match stop at the first hit. In-flight batch
 
 `--pattern` starts at the first address digit. Each `?` skips one digit. Omitted trailing digits are unrestricted. Quote patterns so your shell leaves the question marks intact.
 
-Repeat either `--prefix` or `--pattern` up to eight times. Each salt is hashed once and any alternative can win. The dashboard accounts for overlaps when computing the probability of a match. Ranking accepts one optional literal prefix. Substring searches run separately.
+Repeat either `--prefix` or `--pattern` up to eight times. Halite computes each address once and any alternative can win. The dashboard accounts for overlaps when computing the probability of a match. Ranking accepts one optional literal prefix. Substring searches run separately.
 
 A postfix and a bitmask can apply to all alternatives. The miner rejects conflicting constraints. For arbitrary bits, supply two 20-byte hex strings for `address & mask == value`. For example, this search requires the high bit of the first byte and a zero low bit in the last byte.
 
@@ -195,7 +268,7 @@ An EVM address is **20 bytes** (40 hex digits). The salt and init-code hash are 
 
 A lower counter wins a complete tie. The integer score is `(total << 18) | (pairs << 10) | (ends << 5) | leading`. A single extra zero wins over any combination of tie-breakers.
 
-Halite independently verifies every new record with a full Keccak-256 calculation.
+Halite independently recomputes every new record with a byte-oriented Keccak-256 implementation.
 
 ## Controls and saved results
 
@@ -236,9 +309,9 @@ halite --init-code 0x00 --most-zeros --seconds 60 --checkpoint demo.json --outpu
 halite --resume demo.json --seconds 60 --output demo.jsonl
 ```
 
-Use a fresh filename for `--checkpoint`. The checkpoint saves the deployment, salt prefix, search mode, next safe counter and best result. It is updated on improvements, roughly every 10 seconds, and at clean exit. A crash may repeat a little work. Resuming starts fresh session counters. Ranked searches keep the best result. Match searches continue looking for another hit. Pass new time, attempt, stop and output options when resuming.
+Use a fresh filename for `--checkpoint`. The checkpoint saves the deployment method, factory salt rule, salt prefix, search mode, next safe counter and best result. Halite updates it on improvements, roughly every 10 seconds, and at clean exit. Existing CREATE2 checkpoints remain compatible. A crash may repeat a little work. Resuming starts fresh session counters. Ranked searches keep the best result. Match searches continue looking for another hit. Pass new time, attempt, stop and output options when resuming.
 
-The miner searches a 24-byte prefix followed by an unsigned big-endian 64-bit counter. Ordinary runs randomize the prefix. Set `--start 0` for reproducibility or `--start 0x10000` to begin at another counter. An explicit start uses a zero prefix unless `--salt-prefix` is supplied. The latter accepts 0–24 bytes and pads on the right with zeros. The two backends share one allocator and receive distinct ranges.
+The miner searches a 24-byte prefix followed by an unsigned big-endian 64-bit counter. Outside CreateX, ordinary runs randomize the prefix. Set `--start 0` for reproducibility or `--start 0x10000` to begin at another counter. An explicit start zeros unspecified bytes while preserving any CreateX guard. Set `--salt-prefix` to fix the first 0–24 raw bytes and zero any remaining free bytes. The two backends share one allocator and receive distinct ranges.
 
 ## Performance and testing
 
@@ -266,5 +339,5 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo test --release --locked --all-targets
 # Run these additional tests in a macOS session with a visible Metal GPU.
-cargo test --locked --test backends -- --ignored --test-threads=1
+cargo test --locked --test backends --test factories -- --ignored --test-threads=1
 ```

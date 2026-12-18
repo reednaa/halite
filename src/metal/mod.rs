@@ -1,6 +1,9 @@
 mod shader;
 
-use crate::{Batch, Candidate, Goal, Job, Rank, keccak::prepare};
+use crate::{
+    Batch, Candidate, FactoryJob, Goal, Method, Rank,
+    keccak::{SaltInput, create2_template, prepare},
+};
 use anyhow::{Context, Result, anyhow, ensure};
 use objc2::{
     rc::{Retained, autoreleasepool},
@@ -16,6 +19,7 @@ type Object<T> = Retained<ProtocolObject<T>>;
 #[repr(C, align(8))]
 struct Params {
     base: [[u32; 2]; 25],
+    template: [[u32; 2]; 11],
     start: u32,
     floor: u32,
     audit_offset: u32,
@@ -23,7 +27,9 @@ struct Params {
 }
 
 pub struct Gpu {
-    job: Job,
+    job: FactoryJob,
+    input: Option<SaltInput>,
+    template: [[u32; 2]; 11],
     goal: Goal,
     queue: Object<dyn MTLCommandQueue>,
     pipeline: Object<dyn MTLComputePipelineState>,
@@ -42,7 +48,7 @@ pub struct Pending<'a> {
     goal: &'a Goal,
     command: Object<dyn MTLCommandBuffer>,
     output: Object<dyn MTLBuffer>,
-    job: Job,
+    job: &'a FactoryJob,
     pool: &'a Pool,
 }
 
@@ -55,8 +61,15 @@ fn size(width: usize) -> MTLSize {
 }
 
 impl Gpu {
-    pub fn new(job: Job, goal: &Goal) -> Result<Self> {
-        let source = shader::source(goal);
+    pub fn new(job: impl Into<FactoryJob>, goal: &Goal) -> Result<Self> {
+        let job = job.into();
+        let input = SaltInput::new(&job);
+        let template = create2_template(&job.factory().deployment).map(shader::split);
+        let source = shader::source(
+            goal,
+            input.map(|s| s.prepare(0).offset),
+            job.factory().method == Method::Create3,
+        );
         autoreleasepool(|_| {
             let device = MTLCreateSystemDefaultDevice().context("no Metal device visible")?;
             let queue = device.newCommandQueue().context("creating Metal queue")?;
@@ -76,6 +89,8 @@ impl Gpu {
             );
             let gpu = Self {
                 job,
+                input,
+                template,
                 goal: goal.clone(),
                 queue,
                 pipeline,
@@ -169,7 +184,12 @@ impl Stream<'_> {
         autoreleasepool(|_| {
             let words = result_words(&self.gpu.goal, batch);
             let params = Params {
-                base: prepare(&self.gpu.job, batch.high()).map(shader::split),
+                base: match self.gpu.input {
+                    Some(input) => input.prepare(batch.high()).lanes,
+                    None => prepare(&self.gpu.job.raw(), batch.high()),
+                }
+                .map(shader::split),
+                template: self.gpu.template,
                 start: batch.start as u32,
                 floor,
                 audit_offset: if audit { words as u32 } else { 0 },
@@ -222,7 +242,7 @@ impl Stream<'_> {
             encoder.endEncoding();
             command.commit();
             Ok(Pending {
-                job: self.gpu.job,
+                job: &self.gpu.job,
                 pool: &self.pool,
                 batch,
                 floor,

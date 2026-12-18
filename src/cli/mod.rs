@@ -1,6 +1,7 @@
 mod args;
 mod checkpoint;
 mod dashboard;
+mod factory;
 mod output;
 
 use anyhow::{Context, Result, ensure};
@@ -29,8 +30,8 @@ pub fn run() -> Result<()> {
     if cli.mock {
         return dashboard::mock::run(cli.curve_style, cli.theme);
     }
-    if let Some((deployment, salt)) = cli.verify()? {
-        return output::verify(deployment, salt, &cli.target.goal()?, cli.json);
+    if let Some((factory, salt)) = cli.verify()? {
+        return output::verify(factory, salt, &cli.target.goal()?, cli.json);
     }
     let (plan, mut checkpoint) = Plan::new(&cli)?;
     plan.limits.check(&plan.goal)?;
@@ -41,7 +42,7 @@ pub fn run() -> Result<()> {
             "output and checkpoint must be different files"
         );
     }
-    let miner = Miner::new(plan.job, plan.goal.clone(), cli.settings())?;
+    let miner = Miner::new(plan.job.clone(), plan.goal.clone(), cli.settings())?;
     if let Some(path) = &cli.checkpoint {
         checkpoint = Some(Checkpoint::create(path, &plan)?);
     }
@@ -71,7 +72,8 @@ pub fn run() -> Result<()> {
     let mut last = Instant::now();
     if !cli.json && ui.is_none() {
         eprintln!(
-            "Mining {} · {} CPU threads · {}",
+            "Mining {} · {} · {} CPU threads · {}",
+            output::factory_label(plan.job.factory()),
             plan.goal,
             miner.threads(),
             if miner.gpu_pending() {

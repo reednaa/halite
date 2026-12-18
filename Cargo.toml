@@ -4,10 +4,10 @@ version = "0.1.1"
 edition = "2024"
 rust-version = "1.96"
 repository = "https://github.com/reednaa/halite"
-description = "CPU and Metal CREATE2 address miner for macOS"
+description = "CPU and Metal CREATE2 and CREATE3 address miner with CreateX support for macOS"
 license = "MIT"
 readme = "README.md"
-keywords = ["ethereum", "create2", "vanity", "metal", "evm"]
+keywords = ["ethereum", "create2", "create3", "vanity", "metal"]
 categories = ["command-line-utilities", "cryptography"]
 include = ["src/**", "tests/**", "build.rs", "README.md", "LICENSE", "Cargo.lock"]
 

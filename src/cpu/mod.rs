@@ -3,6 +3,8 @@
 #[cfg(all(target_arch = "aarch64", target_feature = "sha3"))]
 mod arm;
 #[cfg(all(target_arch = "aarch64", target_feature = "sha3"))]
+mod chain;
+#[cfg(all(target_arch = "aarch64", target_feature = "sha3"))]
 mod neon;
 #[cfg(all(target_arch = "aarch64", target_feature = "sha3"))]
 pub use arm::Cpu;
@@ -11,17 +13,17 @@ pub use arm::Cpu;
 pub use portable::Cpu;
 #[cfg(not(all(target_arch = "aarch64", target_feature = "sha3")))]
 mod portable {
-    use crate::{Batch, Candidate, Goal, Job};
+    use crate::{Batch, Candidate, FactoryJob, Goal};
 
     pub struct Cpu {
-        job: Job,
+        job: FactoryJob,
         goal: Goal,
     }
 
     impl Cpu {
-        pub fn new(job: Job, goal: &Goal) -> Self {
+        pub fn new(job: impl Into<FactoryJob>, goal: &Goal) -> Self {
             Self {
-                job,
+                job: job.into(),
                 goal: goal.clone(),
             }
         }

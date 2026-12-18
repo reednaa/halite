@@ -1,13 +1,42 @@
 //! Interleave three NEON pairs with two scalar Keccak states.
 
 use crate::keccak::{RC, counter_rotations};
-use std::{
-    arch::{aarch64::*, asm},
-    mem::offset_of,
-};
+use std::arch::aarch64::*;
 
 pub(super) type Pair = [uint64x2_t; 3];
 pub(super) const WIDTH: usize = 8;
+
+// All generated kernels overlap the same vector and scalar streams.
+// Keep their register clobbers in one place.
+macro_rules! run_kernel {
+    ($block:expr, $ty:ty, $file:literal $(, $field:ident)*) => {
+        std::arch::asm!(
+            include_str!(concat!(env!("OUT_DIR"), $file)),
+            rc = const std::mem::offset_of!($ty, constants),
+            scratch = const std::mem::offset_of!($ty, scratch),
+            $($field = const std::mem::offset_of!($ty, $field),)*
+            in("x28") $block as *mut $ty,
+            out("x0") _, out("x1") _, out("x2") _, out("x3") _,
+            out("x4") _, out("x5") _, out("x6") _, out("x7") _,
+            out("x8") _, out("x9") _, out("x10") _, out("x11") _,
+            out("x12") _, out("x13") _, out("x14") _, out("x15") _,
+            out("x16") _, out("x17") _,
+            out("x20") _, out("x21") _, out("x22") _, out("x23") _,
+            out("x24") _, out("x25") _, out("x26") _, out("x27") _,
+            out("x30") _,
+            out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+            out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+            out("v8") _, out("v9") _, out("v10") _, out("v11") _,
+            out("v12") _, out("v13") _, out("v14") _, out("v15") _,
+            out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+            out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+            out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+            out("v28") _, out("v29") _, out("v30") _, out("v31") _,
+            options(nostack, preserves_flags),
+        )
+    };
+}
+pub(super) use run_kernel;
 
 // One pointer for all assembly operands leaves the remaining integer
 // registers available to the scalar hash. Each row of output contains
@@ -51,33 +80,7 @@ impl Block {
         // block. It reads the base, constants and inputs and writes within
         // scratch and output. It restores x19, never uses x18, x29 or sp,
         // and all remaining registers it modifies are declared below.
-        unsafe {
-            asm!(
-                include_str!(concat!(env!("OUT_DIR"), "/eight.s")),
-                input = const offset_of!(Block, input),
-                rc = const offset_of!(Block, constants),
-                scratch = const offset_of!(Block, scratch),
-                output = const offset_of!(Block, output),
-                in("x28") self as *mut Block,
-                out("x0") _, out("x1") _, out("x2") _, out("x3") _,
-                out("x4") _, out("x5") _, out("x6") _, out("x7") _,
-                out("x8") _, out("x9") _, out("x10") _, out("x11") _,
-                out("x12") _, out("x13") _, out("x14") _, out("x15") _,
-                out("x16") _, out("x17") _,
-                out("x20") _, out("x21") _, out("x22") _, out("x23") _,
-                out("x24") _, out("x25") _, out("x26") _, out("x27") _,
-                out("x30") _,
-                out("v0") _, out("v1") _, out("v2") _, out("v3") _,
-                out("v4") _, out("v5") _, out("v6") _, out("v7") _,
-                out("v8") _, out("v9") _, out("v10") _, out("v11") _,
-                out("v12") _, out("v13") _, out("v14") _, out("v15") _,
-                out("v16") _, out("v17") _, out("v18") _, out("v19") _,
-                out("v20") _, out("v21") _, out("v22") _, out("v23") _,
-                out("v24") _, out("v25") _, out("v26") _, out("v27") _,
-                out("v28") _, out("v29") _, out("v30") _, out("v31") _,
-                options(nostack, preserves_flags),
-            );
-        }
+        unsafe { run_kernel!(self, Block, "/eight.s", input, output) };
         &self.output
     }
 }
