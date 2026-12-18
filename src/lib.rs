@@ -1,4 +1,24 @@
-//! CREATE2 search primitives. All address comparisons ignore the checksum case.
+//! Mine and verify CREATE2 addresses. Comparisons ignore checksum case.
+//!
+//! ```
+//! use halite::{Backend, Deployment, FOUNDRY, Miner, checksum, keccak256};
+//!
+//! let deployment = Deployment {
+//!     deployer: FOUNDRY,
+//!     init_code_hash: keccak256(&[0x60, 0, 0x60, 0, 0xf3]),
+//! };
+//! let result = Miner::new(deployment).prefix("ca")?.backend(Backend::Cpu).search()?;
+//! assert_eq!(deployment.address(&result.salt), result.address);
+//! assert!(checksum(&result.address).to_lowercase().starts_with("0xca"));
+//! # Ok::<(), anyhow::Error>(())
+//! ```
+//!
+//! Use [engine] for bounded searches, ranked goals and progress reporting.
+//! Disable default features to omit CLI dependencies.
+
+mod miner;
+pub use engine::Backend;
+pub use miner::{Match, Miner, PrefixSearch};
 
 mod address;
 mod goal;
