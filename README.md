@@ -4,9 +4,49 @@ High-performance CREATE2 salt mining for Apple Silicon.
 
 Halite runs locally on macOS. On Apple Silicon the default search runs ARM CPU workers and a Metal compute shader concurrently. It prints a checksummed address, a 32-byte salt and a command to verify the result with Foundry. It never signs, broadcasts or deploys anything.
 
-## Start here
+## Install
 
-Run these commands from the repository root with a native Rust toolchain (Rust 1.96 or newer). Metal compiles the shader at runtime. Foundry is optional for mining.
+For a source build, use native arm64 Rust 1.96 or newer on Apple Silicon.
+Metal shaders compile at runtime. Foundry is optional.
+
+Once the first release is published, choose either installation method.
+
+```sh
+cargo install halite --locked
+# Or install the prebuilt Apple Silicon binary
+brew install reednaa/tap/halite
+```
+
+Set `miner=halite` for the examples below. Try `halite --help` or
+`halite --benchmark --backend both --seconds 30`.
+
+## Use the Rust library
+
+After publication, run `cargo add halite --no-default-features` to skip the
+CLI dependencies. The CPU backend remains available without Metal.
+
+```rust
+use halite::{Deployment, FOUNDRY, Miner, checksum, keccak256};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let deployment = Deployment {
+        deployer: FOUNDRY,
+        init_code_hash: keccak256(&[0x60, 0, 0x60, 0, 0xf3]),
+    };
+    let result = Miner::new(deployment).prefix("cafe")?.search()?;
+    assert_eq!(deployment.address(&result.salt), result.address);
+    println!("{}", checksum(&result.address));
+    Ok(())
+}
+```
+
+The prefix helper starts at zero with a zero-filled 24-byte salt prefix.
+It blocks until a match or counter exhaustion. Use `halite::engine::Miner`
+for attempt limits, timeouts, custom salt prefixes and progress callbacks.
+
+## Build from source
+
+Run from the repository root.
 
 ```sh
 cargo build --release --locked
