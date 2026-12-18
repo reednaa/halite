@@ -1,0 +1,242 @@
+mod shader;
+
+use crate::{Batch, Candidate, Goal, Job, Rank, keccak::prepare};
+use anyhow::{Context, Result, anyhow, ensure};
+use objc2::{
+    rc::{Retained, autoreleasepool},
+    runtime::ProtocolObject,
+};
+use objc2_foundation::NSString;
+use objc2_metal::*;
+use std::{cell::RefCell, ptr::NonNull};
+type Pool = RefCell<Vec<Object<dyn MTLBuffer>>>;
+
+type Object<T> = Retained<ProtocolObject<T>>;
+
+#[repr(C, align(8))]
+struct Params {
+    base: [[u32; 2]; 25],
+    start: u32,
+    floor: u32,
+}
+
+pub struct Gpu {
+    job: Job,
+    zeros: bool,
+    queue: Object<dyn MTLCommandQueue>,
+    pipeline: Object<dyn MTLComputePipelineState>,
+    device: Object<dyn MTLDevice>,
+    group_size: usize,
+}
+
+pub struct Stream<'a> {
+    gpu: &'a Gpu,
+    pool: Pool,
+}
+
+pub struct Pending<'a> {
+    batch: Batch,
+    floor: u32,
+    zeros: bool,
+    command: Object<dyn MTLCommandBuffer>,
+    output: Object<dyn MTLBuffer>,
+    job: Job,
+    pool: &'a Pool,
+}
+
+fn size(width: usize) -> MTLSize {
+    MTLSize {
+        width,
+        height: 1,
+        depth: 1,
+    }
+}
+
+impl Gpu {
+    pub fn new(job: Job, goal: &Goal) -> Result<Self> {
+        let source = shader::source(goal);
+        autoreleasepool(|_| {
+            let device = MTLCreateSystemDefaultDevice().context("no Metal device visible")?;
+            let queue = device.newCommandQueue().context("creating Metal queue")?;
+            let library = device
+                .newLibraryWithSource_options_error(&NSString::from_str(&source), None)
+                .map_err(|e| anyhow!("compiling Metal shader: {e}"))?;
+            let function = library
+                .newFunctionWithName(&NSString::from_str("search"))
+                .context("finding Metal search function")?;
+            let pipeline = device
+                .newComputePipelineStateWithFunction_error(&function)
+                .map_err(|e| anyhow!("creating Metal pipeline: {e}"))?;
+            let group_size = pipeline.maxTotalThreadsPerThreadgroup().min(128);
+            ensure!(
+                pipeline.threadExecutionWidth() == 32 && group_size.is_multiple_of(32),
+                "expected Metal with 32-thread SIMD groups"
+            );
+            Ok(Self {
+                job,
+                zeros: goal.is_zeros(),
+                queue,
+                pipeline,
+                device,
+                group_size,
+            })
+        })
+    }
+
+    pub fn name(&self) -> String {
+        self.device.name().to_string()
+    }
+
+    pub fn stream(&self) -> Stream<'_> {
+        Stream {
+            gpu: self,
+            pool: Pool::default(),
+        }
+    }
+}
+impl Stream<'_> {
+    pub fn submit(&self, batch: Batch, floor: u32) -> Result<Pending<'_>> {
+        autoreleasepool(|_| {
+            let params = Params {
+                base: prepare(&self.gpu.job, batch.high()).map(shader::split),
+                start: batch.start as u32,
+                floor,
+            };
+            let bytes = if self.gpu.zeros {
+                4 + 8 * (batch.len as usize).div_ceil(32)
+            } else {
+                4
+            };
+            let reuse = self.pool.borrow_mut().pop().filter(|b| b.length() >= bytes);
+            let output = reuse
+                .or_else(|| {
+                    self.gpu
+                        .device
+                        .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
+                })
+                .context("allocating Metal result buffer")?;
+            let command = self
+                .gpu
+                .queue
+                .commandBuffer()
+                .context("creating Metal command buffer")?;
+            let encoder = command
+                .computeCommandEncoder()
+                .context("creating Metal encoder")?;
+            encoder.setComputePipelineState(&self.gpu.pipeline);
+            // SAFETY: buffer 0 is copied immediately from the initialized repr(C)
+            // params. Buffer 1 has a count and room for one two-word entry
+            // per SIMD group, or one atomic minimum offset for pattern mode.
+            // This is a new shared buffer, with no command in flight using it.
+            unsafe {
+                output
+                    .contents()
+                    .cast::<u8>()
+                    .as_ptr()
+                    .write_bytes(if self.gpu.zeros { 0 } else { 0xff }, 4);
+                encoder.setBytes_length_atIndex(
+                    NonNull::from(&params).cast(),
+                    size_of::<Params>(),
+                    0,
+                );
+                encoder.setBuffer_offset_atIndex(Some(&output), 0, 1);
+            }
+            encoder.dispatchThreads_threadsPerThreadgroup(
+                size(batch.len as usize),
+                size(self.gpu.group_size),
+            );
+            encoder.endEncoding();
+            command.commit();
+            Ok(Pending {
+                job: self.gpu.job,
+                pool: &self.pool,
+                batch,
+                floor,
+                zeros: self.gpu.zeros,
+                command,
+                output,
+            })
+        })
+    }
+}
+
+impl Pending<'_> {
+    pub fn wait(self) -> Result<Option<Candidate>> {
+        let result = self.read()?;
+        self.pool.borrow_mut().push(self.output);
+        Ok(result)
+    }
+    fn read(&self) -> Result<Option<Candidate>> {
+        autoreleasepool(|_| {
+            self.command.waitUntilCompleted();
+            ensure!(
+                self.command.status() == MTLCommandBufferStatus::Completed,
+                "Metal command failed: {:?}",
+                self.command.error()
+            );
+            // SAFETY: shared storage is now idle and retained for this scope.
+            // No other command can use this allocation.
+            if self.zeros {
+                return self.score_ties();
+            }
+            let offset = unsafe { self.output.contents().cast::<u32>().as_ptr().read() };
+            if offset == u32::MAX {
+                return Ok(None);
+            }
+            ensure!(
+                offset < self.batch.len,
+                "Metal returned an invalid result offset"
+            );
+            Ok(Some(Candidate {
+                counter: self.batch.start + offset as u64,
+                score: 0,
+            }))
+        })
+    }
+
+    fn score_ties(&self) -> Result<Option<Candidate>> {
+        // SAFETY: the command has completed and its shared output is ours.
+        let ptr = self.output.contents().cast::<u32>().as_ptr();
+        let len = unsafe { ptr.read() } as usize;
+        ensure!(
+            len <= (self.batch.len as usize).div_ceil(32),
+            "invalid Metal candidate count"
+        );
+        if len == 0 {
+            return Ok((self.floor == 0).then_some(Candidate {
+                counter: self.batch.start,
+                score: 0,
+            }));
+        }
+        // SAFETY: each SIMD group produced one two-word record at most.
+        let groups = unsafe { std::slice::from_raw_parts(ptr.add(1).cast::<[u32; 2]>(), len) };
+        let max = groups.iter().map(|g| g[0] >> 27).max().unwrap();
+        let mut best: Option<Candidate> = None;
+        for &[packed, mut bits] in groups {
+            if packed >> 27 != max {
+                continue;
+            }
+            let base = packed << 5;
+            while bits != 0 {
+                let i = base + bits.trailing_zeros();
+                ensure!(i < self.batch.len, "invalid Metal result index");
+                let counter = self.batch.start + u64::from(i);
+                let r = Rank::of(&self.job.address(counter));
+                ensure!(
+                    u32::from(r.total) == max,
+                    "Metal byte count disagrees with CPU for {counter}"
+                );
+                let score = r.score();
+                if score >= self.floor
+                    && best.is_none_or(|old| {
+                        score > old.score || (score == old.score && counter < old.counter)
+                    })
+                {
+                    best = Some(Candidate { counter, score });
+                }
+                bits &= bits - 1;
+            }
+        }
+        Ok(best)
+    }
+}

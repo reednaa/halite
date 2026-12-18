@@ -1,0 +1,166 @@
+# Halite
+
+High-performance CREATE2 salt mining for Apple Silicon.
+
+Halite runs locally on macOS. On Apple Silicon the default search runs ARM CPU workers and a Metal compute shader concurrently. It prints a checksummed address, a 32-byte salt and a command to verify the result with Foundry. It never signs, broadcasts or deploys anything.
+
+## Start here
+
+Run these commands in this directory with a native Rust toolchain (Rust 1.96 or newer). Metal compiles the shader at runtime. Foundry is optional for mining.
+
+```sh
+cargo build --release --locked
+miner="$PWD/target/release/halite"
+"$miner" --help
+"$miner" --benchmark --backend both --seconds 30
+```
+
+The benchmark uses one byte of demo init code (`0x00`), a zero salt prefix and counter 0 unless overridden. It searches real salts and keeps going after a match. The default duration is 15 seconds if you give no limit. Timing excludes pipeline compilation and includes finishing submitted batches.
+
+Try a reproducible search with sample bytecode.
+
+```sh
+"$miner" --init-code 0x60006000f3 --start 0 --prefix cafe
+```
+
+The first match is `0xcAFEf4a6c673e5420e4232f5F31BbB5EC897EA54` at counter 8085. The salt is that number in big-endian bytes, padded to 32 bytes. These commands independently compute the same result.
+
+```sh
+salt=0x0000000000000000000000000000000000000000000000000000000000001f95
+"$miner" --init-code 0x60006000f3 --salt "$salt" --prefix cafe
+cast create2 --init-code 0x60006000f3 --salt "$salt"
+```
+
+## Use your Foundry project
+
+Set `miner` as above before changing into the Foundry project. The default deployer is Foundry's deterministic deployment proxy, `0x4e59b44847b379578588920ca78fbf26c0b4956c`. Override it with `--deployer 0x...` if a different contract will execute CREATE2. The EOA sending the transaction can be a separate address.
+
+Start with the **exact creation bytecode plus ABI-encoded constructor arguments** for the intended build. A different compiler configuration, library address, metadata setting or constructor value can change the result. Use the creation bytecode field `bytecode`. The already-deployed runtime code is a different input.
+
+For a contract without constructor arguments, substitute your own contract identifier.
+
+```sh
+code=$(forge inspect src/MyContract.sol:MyContract bytecode)
+"$miner" --init-code "$code" --prefix cafe --postfix 00
+```
+
+For a constructor taking an address and a uint256, append the ABI encoding without a selector. Replace the example values with the actual constructor arguments.
+
+```sh
+args=$(cast abi-encode 'f(address,uint256)' 0x1111111111111111111111111111111111111111 42)
+init="${code}${args#0x}"
+hash=$(cast keccak "$init")
+"$miner" --init-code-hash "$hash" --most-zeros --checkpoint run.json --output records.jsonl
+```
+
+You can also use `--init-code-file init.hex` for a file containing the hex string, or `--init-code-file -` for stdin. Supply exactly one of the three input options. A hash is the 32-byte Ethereum Keccak-256 digest of the complete init code.
+
+Use the full salt from the result with the same deployer and exact init code. The result summary includes a `cast create2` command for a local cross-check. Address derivation alone does not check on-chain availability or simulate constructor execution.
+
+See [EIP-1014](https://eips.ethereum.org/EIPS/eip-1014), [Foundry deterministic deployments](https://www.getfoundry.sh/guides/deterministic-deployments-using-create2/) and [cast create2](https://www.getfoundry.sh/reference/cast/create2).
+
+## Search modes
+
+Patterns accept 1–40 hex digits, optional `0x`, any letter case, and odd lengths. Inclusion checks every starting digit, including the second half of a byte. Use one row from the table with an init code or hash.
+
+| Goal | Options |
+| --- | --- |
+| Starts with cafe | `--prefix cafe` |
+| Ends with bad | `--postfix bad` or `--suffix bad` |
+| Both ends | `--prefix 000 --postfix 777` |
+| Anywhere | `--contains deadbeef` or `--pattern deadbeef` |
+| Best zero-byte rank, the default | `--most-zeros` |
+| Stop at six or more zero bytes | `--stop-zeros 6` |
+
+Pattern searches stop on a match. In-flight batches finish so an earlier matching salt can still win. Ranking continues until stopped or a limit is reached. Use `--seconds 60` for active mining time or `--attempts 100000000` for an upper bound on the number of salts.
+
+### How long should a search take?
+
+At 350 million salts/s, here are approximate **mean** search times assuming independent, uniformly distributed addresses. There is still about a 37% chance of no match after one mean search time. These estimates exclude startup and batch completion.
+
+| Goal | Expected salts | Mean time |
+| --- | ---: | ---: |
+| `--prefix cafe --postfix beef` | 4.29 billion | 12 seconds |
+| `--prefix 0000000000` | 1.10 trillion | 52 minutes |
+| `--stop-zeros 6` anywhere | 7.61 billion | 22 seconds |
+| `--stop-zeros 7` anywhere | 972 billion | 46 minutes |
+| `--stop-zeros 8` anywhere | 153 trillion | 5 days |
+
+For fixed ends the expected work is 16 raised to the number of distinct constrained digits. For a count threshold, each of the 20 bytes has probability 1/256 of being zero. The dashboard also accounts for overlaps in inclusion searches and the tie-breakers required to beat the current record.
+
+### How the score works
+
+An EVM address is **20 bytes** (40 hex digits). The salt and init-code hash are each 32 bytes. Count only complete, aligned `00` address bytes. Neither `0a` nor `a0` counts. Compare these fields in priority order.
+
+1. Total number of zero bytes.
+2. Connected pairs. Each maximal run of length *r* contributes *r* × (*r* − 1) / 2. Four connected zeros give six pairs, two separate runs of two give two pairs.
+3. Number of zero bytes in runs touching either end, counting each byte once.
+4. Number of leading zero bytes.
+
+A lower counter wins a complete tie. The integer score is `(total << 18) | (pairs << 10) | (ends << 5) | leading`. A single extra zero wins over any combination of tie-breakers.
+
+With each `0` denoting a whole zero byte and each `x` a nonzero byte, the test suite checks this order from best to worst.
+
+```text
+000000 > 0000xx > 00xx00 > 0x0x00 > 000xxx > xxx000 > 0xx0x0 > 00xxxx > 0xxxxx > xx0xxx
+```
+
+Metal counts zero bytes and skips candidates below the incumbent's total. Each 32-thread group sends its best qualifying count and a bit mask of **all ties**. The CPU recomputes the highest-count candidates in each batch and ranks them. A candidate tying the current zero count can still win on clustering or placement. Every new record is checked independently with a full Keccak-256 implementation.
+
+## Controls and saved results
+
+The interactive dashboard opens when stdin, stdout and stderr are terminals. It shows live CPU and GPU throughput, elapsed time, total salts, thermal state, the current record, recent improvements and odds. Rates in MH/s are millions of salts per second.
+
+| Key | Action |
+| --- | --- |
+| Space or P | Pause or resume |
+| s | Copy best salt on macOS |
+| a | Copy best address on macOS |
+| q, Esc or Ctrl-C | Finish submitted work and print a summary |
+
+Use `--no-tui` for text progress or `--json` for one final JSON object on stdout. In JSON, `best` is null if no match was found. Read `best.salt` as a hex string to preserve all 32 bytes. Add `--output records.jsonl` to append each verified improvement. The log and checkpoint must be different files.
+
+```sh
+"$miner" --init-code 0x00 --most-zeros --seconds 60 --checkpoint demo.json --output demo.jsonl
+"$miner" --resume demo.json --seconds 60 --output demo.jsonl
+```
+
+Use a fresh filename for `--checkpoint`. The checkpoint saves the deployment, salt prefix, search mode, next safe counter and best result. It is updated on improvements, roughly every 10 seconds, and at clean exit. A crash may repeat a little work. Resumption keeps the best zero rank and continues searching for further matches in pattern mode. Pass new time, attempt, stop and output options when resuming.
+
+The miner searches a 24-byte prefix followed by an unsigned big-endian 64-bit counter. Ordinary runs randomize the prefix. Set `--start 0` for reproducibility or `--start 0x10000` to begin at another counter. An explicit start uses a zero prefix unless `--salt-prefix` is supplied. The latter accepts 0–24 bytes and pads on the right with zeros. The two backends share one allocator and receive distinct ranges.
+
+## Performance and testing
+
+```sh
+"$miner" --benchmark --backend cpu --seconds 30
+"$miner" --benchmark --backend gpu --seconds 30
+"$miner" --benchmark --backend both --seconds 30
+"$miner" --benchmark --backend both --contains deadbeef --seconds 30 --json
+```
+
+`--backend auto` uses both devices when Metal is available and explains any CPU fallback. `--backend both` and `--backend gpu` require Metal. GPU mode still uses the host to submit work, rank ties and verify records. The default CPU worker count uses all logical cores. Set `--threads 6` to leave more CPU capacity for other tasks. The default `--gpu-batch 4194304` controls the maximum salts per dispatch. Smaller values reduce stop latency.
+
+On Apple Silicon the CPU implementation uses paired NEON states and the ARM SHA-3 instructions to evaluate Ethereum Keccak. The GPU uses separate 32-bit planes for even and odd lane bits. Both precompute the constant part of the first round and calculate only the required output lanes in the last round.
+
+### First measurements on this Mac
+
+Apple M1 Pro, 10 CPU cores, 16 GPU cores, native arm64 release build with Rust 1.96.0. Sequential runs on AC power with the default benchmark input, 10 workers when CPU mining is enabled and 4,194,304 salts per Metal batch.
+
+| Search | Backend | Active run | Million salts/s |
+| --- | --- | ---: | ---: |
+| Most zeros | CPU | 30 s | 107.58 |
+| Most zeros | Metal | 30 s | 296.48 |
+| Most zeros | Both | 30 s | 368.33 |
+| Contains deadbeef | Both | 20 s | 366.12 |
+
+The 30-second combined run completed 11,058,675,712 salts, with 99.28 million/s from CPU and 269.05 million/s from Metal. The devices share power and cooling capacity. An earlier build averaged 353.58 million/s in a five-minute combined run while other development work was in progress. These are local measurements and will vary with power, temperature and background load.
+
+### Verification
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+# Run these additional tests in a macOS session with a visible Metal GPU.
+cargo test --locked --test backends -- --ignored --test-threads=1
+```

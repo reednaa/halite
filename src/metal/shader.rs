@@ -1,0 +1,133 @@
+use crate::{
+    Goal,
+    goal::Filter,
+    keccak::{RC, RHO, pi},
+};
+use std::fmt::Write;
+
+pub(super) fn split(v: u64) -> [u32; 2] {
+    let mut lane = [0; 2];
+    for bit in 0..64 {
+        lane[bit % 2] |= (((v >> bit) & 1) as u32) << (bit / 2);
+    }
+    lane
+}
+
+fn literal(v: u64) -> String {
+    let [a, b] = split(v);
+    format!("Lane(0x{a:08x}u,0x{b:08x}u)")
+}
+
+fn test(f: &Filter) -> String {
+    let pieces = ["x", "y", "z"]
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, name)| {
+            if f.mask[i] == 0 {
+                return None;
+            }
+            Some(format!(
+                "all(({name} & {}) == {})",
+                literal(f.mask[i]),
+                literal(f.value[i])
+            ))
+        })
+        .collect::<Vec<_>>();
+    format!("({})", pieces.join(" && "))
+}
+
+/// Named variables avoid a dynamically indexed, thread-local 25-lane array.
+/// The Metal compiler can keep both halves of every lane in registers.
+pub(super) fn source(goal: &Goal) -> String {
+    let mut select = String::new();
+    if goal.is_zeros() {
+        select.push_str(include_str!("count.metal"));
+    } else {
+        let checks = goal.filters().iter().map(test).collect::<Vec<_>>();
+        // Offset 0 is the best. u32::MAX is the initial "no match" value.
+        // Even if all 32 threads match, just one performs the atomic.
+        writeln!(select, "if ({}) {{", checks.join(" ||\n")).unwrap();
+        select.push_str(
+            "uint first = simd_min(tid);
+             if (simd_is_first()) atomic_fetch_min_explicit(out, first, memory_order_relaxed);
+             }",
+        );
+    }
+    let (theta, body) = round();
+    include_str!("miner.metal")
+        .replace("/* ROUND_CONSTANTS */", &RC.map(literal).join(",\n"))
+        .replace("/* FIRST_ROUND */", &first_round())
+        .replace("/* THETA */", &theta)
+        .replace("/* RHO_PI_CHI */", &body)
+        .replace("/* SELECT */", &select)
+}
+
+fn neighbors(i: usize) -> [usize; 2] {
+    let row = i / 5 * 5;
+    [row + (i + 1) % 5, row + (i + 2) % 5]
+}
+
+fn first_round() -> String {
+    let mut code = String::new();
+    let mut input: [String; 25] = std::array::from_fn(|i| format!("p.base[{i}]"));
+    // prepare() already absorbed the static part through theta, rho and pi.
+    for (i, r) in RHO.into_iter().enumerate() {
+        let x = i % 5;
+        if x == 0 || x == 2 || i == 6 {
+            let shift = r + u32::from(x == 0);
+            write!(input[pi(i)], " ^ rol<{shift}>(delta)").unwrap();
+        }
+    }
+    for (i, s) in input.iter().enumerate() {
+        writeln!(code, "Lane i{i} = {s};").unwrap();
+    }
+    for i in 0..25 {
+        let [j, k] = neighbors(i);
+        writeln!(code, "Lane a{i} = i{i} ^ (~i{j} & i{k});").unwrap();
+    }
+    code
+}
+
+// For an odd rotation the even output plane gets the old odd bits
+// rotated by ceil(n/2). The odd plane gets the old even bits by floor(n/2).
+fn rotate(plane: usize, n: u32, operand: impl FnOnce(char) -> String) -> String {
+    let from = ['x', 'y'][plane ^ (n as usize & 1)];
+    let val = operand(from);
+    let shift = (n + u32::from(plane == 0)) / 2 % 32;
+    if shift == 0 {
+        val
+    } else {
+        format!("rotate({val}, {shift}u)")
+    }
+}
+
+fn round() -> (String, String) {
+    let mut theta = String::new();
+    let mut delta = String::new();
+    let mut rho_pi = String::new();
+    let mut chi = String::new();
+    for (plane, p) in ['x', 'y'].into_iter().enumerate() {
+        for i in 0..5 {
+            let [a, b, c, d, e] = [i, i + 5, i + 10, i + 15, i + 20].map(|k| format!("a{k}.{p}"));
+            writeln!(theta, "uint c{i}{p} = {a} ^ {b} ^ {c} ^ {d} ^ {e};").unwrap();
+        }
+        for i in 0..5 {
+            let a = (i + 4) % 5;
+            let b = rotate(plane, 1, |q| format!("c{}{q}", (i + 1) % 5));
+            writeln!(delta, "uint d{i}{p} = c{a}{p} ^ {b};").unwrap();
+        }
+        // Descending lane order measured slightly faster on the M1 Pro.
+        for (i, r) in RHO.into_iter().enumerate().rev() {
+            let b = pi(i);
+            let value = rotate(plane, r, |q| format!("a{i}.{q} ^ d{}{q}", i % 5));
+            writeln!(rho_pi, "uint b{b}{p} = {value};").unwrap();
+        }
+        for i in (0..25).rev() {
+            let [j, k] = neighbors(i);
+            writeln!(chi, "a{i}.{p} = b{i}{p} ^ (~b{j}{p} & b{k}{p});").unwrap();
+        }
+    }
+    theta.push_str(&delta);
+    rho_pi.push_str(&chi);
+    (theta, rho_pi)
+}

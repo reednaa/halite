@@ -1,0 +1,482 @@
+mod frame;
+mod stats;
+
+use super::{
+    checkpoint::Plan,
+    output::{device, elapsed, grouped, rank_line, rate, speed, thermal, threads},
+};
+use anyhow::Result;
+use crossterm::{
+    cursor::{Hide, Show},
+    event::{self, KeyCode, KeyEventKind, KeyModifiers},
+    execute,
+    style::ResetColor,
+    terminal::{self, DisableLineWrap, EnableLineWrap, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use frame::{Frame, Ink::*};
+use halite::{
+    Address, checksum,
+    engine::{Action, Event, Miner, Progress, Record},
+    odds,
+};
+use stats::Stats;
+use std::{
+    collections::VecDeque,
+    io::{self, IsTerminal},
+    time::{Duration, Instant},
+};
+
+struct Screen;
+impl Screen {
+    fn enter() -> Result<Self> {
+        terminal::enable_raw_mode()?;
+        let screen = Self;
+        execute!(io::stderr(), EnterAlternateScreen, Hide, DisableLineWrap)?;
+        Ok(screen)
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = execute!(
+            io::stderr(),
+            ResetColor,
+            EnableLineWrap,
+            Show,
+            LeaveAlternateScreen
+        );
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+pub struct Dashboard {
+    _screen: Screen,
+    prev: Frame,
+    size: (u16, u16),
+    color: bool,
+    last: Option<Instant>,
+    message: Option<(Instant, String)>,
+    view: View,
+}
+
+struct View {
+    stats: Stats,
+    records: VecDeque<(Duration, Record)>,
+    cpu: usize,
+    gpu: String,
+    chance: Option<f64>,
+}
+
+impl Dashboard {
+    pub fn open(plan: &Plan, miner: &Miner) -> Result<Option<Self>> {
+        if !io::stdin().is_terminal()
+            || !io::stderr().is_terminal()
+            || !io::stdout().is_terminal()
+            || std::env::var("TERM").is_ok_and(|s| s == "dumb")
+        {
+            return Ok(None);
+        }
+        let chance = plan.goal.probability();
+        // Warm up the score distribution before the mining timer starts.
+        if chance.is_none() {
+            let _ = odds::at_least(1);
+        }
+        let screen = Screen::enter()?;
+        Ok(Some(Self {
+            _screen: screen,
+            prev: Frame::default(),
+            size: (0, 0),
+            color: std::env::var_os("NO_COLOR").is_none(),
+            last: None,
+            message: None,
+            view: View {
+                stats: Stats::default(),
+                records: VecDeque::new(),
+                cpu: miner.threads(),
+                gpu: miner.gpu_name().unwrap_or_else(|| "off".into()),
+                chance,
+            },
+        }))
+    }
+
+    pub fn update(&mut self, plan: &Plan, ev: Event, p: &Progress) -> Result<Action> {
+        if ev == Event::Finished {
+            return Ok(Action::Continue);
+        }
+        if ev == Event::Record
+            && let Some(hit) = p.best
+        {
+            self.view.records.push_front((p.elapsed, hit));
+            self.view.records.truncate(32);
+        }
+        let mut action = Action::Continue;
+        while event::poll(Duration::ZERO)? {
+            match event::read()? {
+                event::Event::Resize(_, _) => self.last = None,
+                event::Event::Key(k) if k.kind == KeyEventKind::Press => match k.code {
+                    KeyCode::Char('q' | 'Q') | KeyCode::Esc => return Ok(Action::Stop),
+                    KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                        return Ok(Action::Stop);
+                    }
+                    KeyCode::Char(' ' | 'p' | 'P') => {
+                        action = Action::TogglePause;
+                        self.last = None;
+                    }
+                    KeyCode::Char(c @ ('s' | 'a')) => {
+                        let msg = if let Some(hit) = p.best {
+                            let (name, value) = if c == 's' {
+                                (
+                                    "Salt",
+                                    format!("0x{}", hex::encode(plan.job.salt(hit.counter))),
+                                )
+                            } else {
+                                ("Address", checksum(&hit.address))
+                            };
+                            if copy(&value) {
+                                format!("{name} copied")
+                            } else {
+                                "Clipboard unavailable".into()
+                            }
+                        } else {
+                            "Waiting for a match".into()
+                        };
+                        self.message = Some((Instant::now(), msg));
+                        self.last = None;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        if self
+            .last
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(210))
+        {
+            return Ok(action);
+        }
+        let (cols, rows) = terminal::size()?;
+        let size = if cols == 0 || rows == 0 {
+            (80, 24)
+        } else {
+            (cols, rows)
+        };
+        let w = (size.0 as usize)
+            .saturating_sub(if size.0 >= 76 { 4 } else { 0 })
+            .clamp(1, 118);
+        let h = (size.1 as usize)
+            .saturating_sub(if size.1 >= 22 { 2 } else { 0 })
+            .clamp(1, 40);
+        let origin = ((size.0 - w as u16) / 2, (size.1 - h as u16) / 2);
+        self.view.stats.sample(p);
+        let mut frame = Frame::new(w, h);
+        self.view.draw(&mut frame, plan, p);
+        if let Some((when, text)) = &self.message
+            && when.elapsed() < Duration::from_secs(2)
+        {
+            frame.put(0, h - 1, Mint, &format!("{text:<w$}"));
+        }
+        frame.paint(&self.prev, origin, self.color, size != self.size)?;
+        self.size = size;
+        self.prev = frame;
+        self.last = Some(Instant::now());
+        Ok(action)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn copy(value: &str) -> bool {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let Ok(mut child) = Command::new("/usr/bin/pbcopy")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let written = child
+        .stdin
+        .take()
+        .is_some_and(|mut input| input.write_all(value.as_bytes()).is_ok());
+    child.wait().is_ok_and(|s| s.success()) && written
+}
+
+#[cfg(not(target_os = "macos"))]
+fn copy(_: &str) -> bool {
+    false
+}
+
+fn address(frame: &mut Frame, x: usize, y: usize, plan: &Plan, a: &Address) {
+    let text = checksum(a);
+    frame.put(x, y, Muted, "0x");
+    let bright = plan.goal.highlights(a);
+    for (i, &mark) in bright.iter().enumerate() {
+        frame.put(
+            x + 2 + i,
+            y,
+            if mark { Mint } else { Text },
+            &text[i + 2..i + 3],
+        );
+    }
+}
+
+impl View {
+    fn draw(&self, f: &mut Frame, plan: &Plan, p: &Progress) {
+        let w = f.width();
+        let h = f.height();
+        let (cpu_rate, gpu_rate) = if p.paused {
+            (0., 0.)
+        } else {
+            (self.stats.cpu, self.stats.gpu)
+        };
+        let now = cpu_rate + gpu_rate;
+        let status = if p.paused {
+            "PAUSED"
+        } else if plan.limits.benchmark {
+            "BENCHMARK"
+        } else {
+            "MINING"
+        };
+        let label = if p.paused { Gold } else { Mint };
+        let time = elapsed(p.elapsed.as_secs());
+        let gesture = if p.paused { "resume" } else { "pause" };
+        f.put(0, 0, Mint, "CREATE2");
+        f.put(7, 0, Text, "METAL");
+        if w >= 38 {
+            f.right(0, label, &format!("{status}   {time}"));
+        }
+        if h < 18 || w < 76 {
+            f.put(0, 1, Muted, &plan.goal.to_string());
+            f.put(
+                0,
+                2,
+                label,
+                &format!("{}   {}", speed(now), grouped(p.total())),
+            );
+            f.put(
+                0,
+                3,
+                Muted,
+                &format!("CPU {}   GPU {}", speed(cpu_rate), speed(gpu_rate)),
+            );
+            if let Some(hit) = p.best {
+                address(f, 0, 5, plan, &hit.address);
+                let salt = format!("0x{}", hex::encode(plan.job.salt(hit.counter)));
+                for (i, part) in salt.as_bytes().chunks(w).enumerate() {
+                    f.put(0, 6 + i, Text, std::str::from_utf8(part).unwrap());
+                }
+            }
+            if h >= 5 {
+                f.put(
+                    0,
+                    h - 1,
+                    Gold,
+                    &format!("q finish   Space {gesture}   s copy salt"),
+                );
+            }
+            return;
+        }
+        let time_frac = plan
+            .limits
+            .duration
+            .map_or(0., |d| p.elapsed.as_secs_f64() / d.as_secs_f64());
+        let count_frac = plan
+            .limits
+            .attempts
+            .map_or(0., |n| p.total() as f64 / n as f64);
+        if plan.limits.duration.is_some() || plan.limits.attempts.is_some() {
+            let fraction = time_frac.max(count_frac).min(1.);
+            let mut info = format!("{:.1}%", fraction * 100.);
+            if fraction > 0. && w > 78 {
+                let eta = p.elapsed.as_secs_f64() * (1. - fraction) / fraction;
+                info.push_str(&format!("  ·  {} left", elapsed(eta as u64)));
+            }
+            f.put((w - info.chars().count()) / 2, 0, Muted, &info);
+        }
+        let mut goal = plan.goal.to_string();
+        if let Some(n) = plan.limits.stop_zeros {
+            goal.push_str(&format!("  ·  target {n}"));
+        }
+        let heat = thermal();
+        let heat_label = format!("thermal {heat}");
+        f.put(0, 1, Text, &goal);
+        if w >= goal.len() + heat_label.len() + 3 {
+            f.right(1, if heat == "nominal" { Muted } else { Gold }, &heat_label);
+        }
+        f.rule(2);
+        let cpu = w / 3;
+        let gpu = w * 2 / 3;
+        f.put(0, 3, Muted, "CURRENT");
+        f.put(cpu, 3, Muted, &format!("CPU · {}", threads(self.cpu)));
+        f.put(gpu, 3, Muted, &format!("GPU · {}", self.gpu));
+        f.put(0, 4, Mint, &speed(now));
+        f.put(cpu, 4, Text, &speed(cpu_rate));
+        f.put(gpu, 4, Blue, &speed(gpu_rate));
+        f.put(0, 5, Blue, &self.stats.graph(w));
+        f.put(0, 6, Text, &format!("{} salts", grouped(p.total())));
+        f.right(6, Muted, &format!("{} average", speed(rate(p.total(), p))));
+        f.rule(7);
+
+        f.put(
+            0,
+            8,
+            Muted,
+            if plan.goal.is_zeros() {
+                "BEST RANK"
+            } else {
+                "MATCH"
+            },
+        );
+        if let Some(hit) = p.best {
+            f.right(8, Mint, &format!("{}  ·  verified", device(hit.device)));
+            f.put(0, 9, Muted, "ADDRESS");
+            address(f, 10, 9, plan, &hit.address);
+            f.put(0, 10, Muted, "SALT");
+            f.put(
+                10,
+                10,
+                Text,
+                &format!("0x{}", hex::encode(plan.job.salt(hit.counter))),
+            );
+            f.put(0, 11, Gold, &rank_line(hit.rank));
+        } else {
+            f.put(0, 9, Muted, "Searching…");
+            if let Some(limit) = plan.limits.attempts {
+                f.put(
+                    0,
+                    10,
+                    Text,
+                    &format!("{} salts remaining", grouped(u128::from(limit) - p.total())),
+                );
+            }
+        }
+        let probability = if let Some(chance) = self.chance {
+            stats::odds("Match", chance, now)
+        } else if let Some(target) = plan.limits.stop_zeros {
+            stats::odds("Target", odds::at_least(target), now)
+        } else {
+            stats::odds(
+                "Better rank",
+                odds::better(p.best.map(|r| r.rank).unwrap_or_default()),
+                now,
+            )
+        };
+        f.put(0, 12, Muted, &probability);
+        f.rule(13);
+        if h >= 20 {
+            let bottom = h - 4;
+            f.put(0, bottom, Muted, "DEPLOYER");
+            f.put(10, bottom, Text, &checksum(&plan.job.deployment.deployer));
+            f.put(0, bottom + 1, Muted, "INIT HASH");
+            f.put(
+                10,
+                bottom + 1,
+                Text,
+                &format!("0x{}", hex::encode(plan.job.deployment.init_code_hash)),
+            );
+            if bottom > 16 {
+                f.put(0, 14, Muted, "RECENT RECORDS");
+                f.right(14, Muted, "ZERO BYTES");
+                for (i, (when, hit)) in self.records.iter().take(bottom - 16).enumerate() {
+                    let y = 15 + i;
+                    f.put(0, y, Muted, &elapsed(when.as_secs()));
+                    f.put(10, y, Blue, device(hit.device));
+                    address(f, 15, y, plan, &hit.address);
+                    f.right(y, Text, &hit.rank.total.to_string());
+                }
+                f.rule(bottom - 1);
+            }
+        }
+        f.rule(h - 2);
+        f.put(
+            0,
+            h - 1,
+            Muted,
+            &format!("Space {gesture}   ·   s copy salt   ·   a copy address   ·   q finish"),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::args::Target;
+    use halite::{
+        Deployment, FOUNDRY, Goal, Job, Rank,
+        engine::{Device, Limits},
+        keccak256,
+    };
+    #[test]
+    fn terminal_layouts() {
+        let plan = Plan {
+            job: Job {
+                deployment: Deployment {
+                    deployer: FOUNDRY,
+                    init_code_hash: keccak256(&[0]),
+                },
+                salt_prefix: [0; 24],
+            },
+            goal: Goal::default(),
+            limits: Limits {
+                duration: Some(Duration::from_secs(120)),
+                ..Default::default()
+            },
+            target: Target::default(),
+        };
+        let address = plan.job.address(0);
+        let hit = Record {
+            counter: 0,
+            address,
+            rank: Rank::of(&address),
+            device: Device::Gpu,
+        };
+        let p = Progress {
+            cpu: 3_000_000_000,
+            gpu: 8_000_000_000,
+            elapsed: Duration::from_secs(30),
+            best: Some(hit),
+            ..Default::default()
+        };
+        let mut v = View {
+            stats: Stats::default(),
+            records: VecDeque::from([(Duration::from_secs(1), hit)]),
+            cpu: 10,
+            gpu: "Apple M1 Pro".into(),
+            chance: None,
+        };
+        v.stats.sample(&p);
+        for (w, h) in [
+            (1, 1),
+            (15, 4),
+            (44, 16),
+            (75, 17),
+            (76, 22),
+            (96, 25),
+            (118, 40),
+        ] {
+            let mut f = Frame::new(w, h);
+            v.draw(&mut f, &plan, &p);
+            let text = f.plain();
+            assert!(text.lines().all(|row| row.chars().count() == w));
+            if w >= 44 {
+                assert!(text.contains(&checksum(&address)));
+            }
+            if w >= 76 {
+                for expected in [
+                    "25.0%",
+                    "366.67 MH/s",
+                    "100.00 MH/s",
+                    "266.67 MH/s",
+                    "Better rank",
+                    &format!("0x{}", hex::encode(plan.job.salt(0))),
+                    &checksum(&FOUNDRY),
+                    &hex::encode(plan.job.deployment.init_code_hash),
+                ] {
+                    assert!(text.contains(expected), "{expected:?} missing\n{text}");
+                }
+            }
+        }
+    }
+}
