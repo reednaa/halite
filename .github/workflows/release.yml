@@ -3,13 +3,15 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
 jobs:
   verify:
+    if: github.event_name != 'release' || !github.event.release.prerelease
     strategy:
       matrix:
         os: [ubuntu-latest, macos-15]
@@ -31,7 +33,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
             test "$GITHUB_REF_NAME" = "v$version"
           fi
           cargo build --locked --release
@@ -50,13 +52,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: apple-silicon
-          path: |
-            target/dist/*.tar.gz*
-            target/dist/halite.rb
+          path: target/dist/*.tar.gz*
+          if-no-files-found: error
 
   publish:
     needs: verify
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'release' && !github.event.release.prerelease
     environment: release
     runs-on: macos-15
     steps:
@@ -79,29 +80,6 @@ jobs:
           name: apple-silicon
       - run: |
           sha256sum -c *.sha256
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.tar.gz*
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" *.tar.gz*
         env:
           GH_TOKEN: ${{ github.token }}
-
-  homebrew:
-    needs: github-release
-    runs-on: ubuntu-latest
-    environment: release
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: reednaa/homebrew-tap
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          path: tap
-      - uses: actions/download-artifact@v4
-        with:
-          name: apple-silicon
-      - run: |
-          mkdir -p tap/Formula
-          cp halite.rb tap/Formula/
-          cd tap
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add Formula/halite.rb
-          git commit -m "halite $GITHUB_REF_NAME"
-          git push

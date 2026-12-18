@@ -3,10 +3,8 @@
 ## One-time setup
 
 - Confirm the package name is available on crates.io or owned by the release account.
-- Create a public, initialized `reednaa/homebrew-tap` repository with a writable default branch.
 - Configure the GitHub Actions `release` environment for protected version tags only. Restrict tag creation to maintainers and review the tagged workflow before approval.
-- Set `CARGO_REGISTRY_TOKEN` in that environment with permission to publish Halite. The first release requires new-crate permission. Replace that token with one scoped to Halite updates after the first release.
-- Set `HOMEBREW_TAP_TOKEN` to a fine-grained token with contents write access only to the tap repository.
+- Set `CARGO_REGISTRY_TOKEN` as a secret in that environment with permission to publish Halite. The first release requires new-crate permission. Replace that token with one scoped to Halite updates after the first release.
 
 ## Cut a release
 
@@ -20,12 +18,24 @@ cargo publish --dry-run --locked
 
 Review the macOS and Linux checks. Hosted runners may lack a Metal device, so
 repeat the hardware tests locally for each release. Tag the reviewed commit on
-main with its exact manifest version. Pushing the tag starts public publication.
+main with its exact manifest version. Pushing the tag alone does not publish the crate.
 
 ```sh
 git tag -a v0.1.0 -m "Halite 0.1.0"
 git push origin v0.1.0
 ```
+
+In GitHub Releases, choose **Draft a new release**, select the tag and generate
+release notes. Leave the pre-release box unchecked. Click **Publish release**
+when ready. You can also create and publish the release in one step with
+`gh release create v0.1.0 --verify-tag --generate-notes`.
+
+Publishing makes the GitHub Release public immediately. The workflow skips
+drafts and pre-releases. For a stable release it checks the tag against
+Cargo.toml, runs verification on Linux and macOS, then publishes to crates.io
+after any required environment approval. It attaches the Apple Silicon archive
+and checksum to the existing release.
+The release must allow asset uploads after publication.
 
 The workflow compares median single-thread CPU throughput over three alternating
 three-second runs against the source build and, when present, the previous version
@@ -33,9 +43,11 @@ tag. Investigate drops over 15% and rerun on an idle host to check for noise.
 Only stable three-component versions are supported. The macOS binary is not
 Developer ID signed or notarized.
 
-After publication, verify the release archive checksum and run
-`brew install reednaa/tap/halite` and `brew test reednaa/tap/halite` on Apple Silicon.
-If a downstream job fails, rerun only failed jobs. Check crates.io before retrying
-a failed publish. Published versions cannot be overwritten. If the upload succeeded,
-recover the archive and formula from the apple-silicon artifact and finish the
-remaining distribution steps manually.
+After publication, download the archive and its checksum to the same directory
+and run `shasum -a 256 -c halite-0.1.0-aarch64-apple-darwin.tar.gz.sha256`
+using the released version number.
+
+If a job fails, rerun only failed jobs. Check crates.io before retrying a failed
+publish. Published versions cannot be overwritten. If the crate is already live,
+recover the archive and checksum from the `apple-silicon` artifact and attach
+any missing files to the GitHub Release.
