@@ -1,0 +1,72 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -16,3 +16,26 @@
+     MiningMode, ScoredOutcome, SearchOutcome, StopReason, ZeroRank, ZeroTier, leading_zero_bytes,
+     total_zero_bytes,
+ };
++
++pub(crate) fn measured_batch(n: u64) {
++    use std::{sync::{Mutex,OnceLock},time::Instant};
++    static LIMIT: OnceLock<u64> = OnceLock::new();
++    let limit = *LIMIT.get_or_init(|| std::env::var("MEASURE").unwrap_or_default().parse().unwrap_or(0));
++    if limit == 0 {return;}
++    static STATE: Mutex<(Option<Instant>,u64,u64)> = Mutex::new((None,0,0));
++    let mut s = STATE.lock().unwrap();
++    let now = Instant::now();
++    let elapsed = now.duration_since(*s.0.get_or_insert(now));
++    s.1 += n;
++    if elapsed.as_secs() < s.2 {return;}
++    eprintln!("\nPOINT {} {} {}", s.2, elapsed.as_nanos(), s.1);
++    if s.2 == 0 {s.0 = Some(now); s.2 = 10; return;}
++    if s.2 == 10 {
++        // use 20 as first post-warmup checkpoint
++        s.0 = Some(now);
++        s.2 = 20;
++        return;
++    }
++    if s.2 == limit {std::process::exit(0);}
++    s.2 = match s.2 {20=>30,30=>60,660=>710,710=>720,t=>t+60};
++}
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -70,7 +70,7 @@
+         project.out_dir().display()
+     );
+ 
+-    let selected = prompts::select_contract(project.contracts())?;
++    let selected = 0usize;
+     let contract = &project.contracts()[selected];
+     let deployer = project.create2_deployer();
+     let required_libraries = contract.required_libraries()?;
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -81,7 +81,7 @@
+     let target = match run_options.mode {
+         Some(ModeArg::MaxZeros) => prompts::MiningTarget::MaximizeZeros,
+         Some(ModeArg::FirstMatch) => {
+-            prompts::MiningTarget::Pattern(prompts::prompt_vanity_pattern()?)
++            prompts::MiningTarget::Pattern(VanityPattern::new(&env::var("PREFIX")?, "").unwrap())
+         }
+         None => prompts::prompt_mining_target()?,
+     };
+--- a/src/backend.rs
++++ b/src/backend.rs
+@@ -518,6 +518,7 @@
+ 
+         let committed = u128::from(batch.count);
+         candidates_checked += committed;
++        crate::measured_batch(batch.count as u64);
+         on_event(SearchEvent::Progress(SearchProgress { candidates_checked }));
+         if let Some(remaining) = &mut attempts_remaining {
+             *remaining -= committed;
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -162,7 +162,7 @@
+     let confirmed = if scored {
+         prompts::confirm_scored_search(run_options.tiers, min_zeros, run_options.rank_by)?
+     } else {
+-        prompts::confirm_search(&pattern)?
++        true
+     };
+     if !confirmed {
+         println!("Search cancelled.");

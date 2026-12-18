@@ -1,0 +1,69 @@
+--- a/crates/miner-backend/src/lib.rs
++++ b/crates/miner-backend/src/lib.rs
+@@ -439,3 +439,26 @@
+         }
+     }
+ }
++
++pub(crate) fn measured_batch(n: u64) {
++    use std::{sync::{Mutex,OnceLock},time::Instant};
++    static LIMIT: OnceLock<u64> = OnceLock::new();
++    let limit = *LIMIT.get_or_init(|| std::env::var("MEASURE").unwrap_or_default().parse().unwrap_or(0));
++    if limit == 0 {return;}
++    static STATE: Mutex<(Option<Instant>,u64,u64)> = Mutex::new((None,0,0));
++    let mut s = STATE.lock().unwrap();
++    let now = Instant::now();
++    let elapsed = now.duration_since(*s.0.get_or_insert(now));
++    s.1 += n;
++    if elapsed.as_secs() < s.2 {return;}
++    eprintln!("\nPOINT {} {} {}", s.2, elapsed.as_nanos(), s.1);
++    if s.2 == 0 {s.0 = Some(now); s.2 = 10; return;}
++    if s.2 == 10 {
++        // use 20 as first post-warmup checkpoint
++        s.0 = Some(now);
++        s.2 = 20;
++        return;
++    }
++    if s.2 == limit {std::process::exit(0);}
++    s.2 = match s.2 {20=>30,30=>60,660=>710,710=>720,t=>t+60};
++}
+--- a/crates/miner-backend/src/cpu.rs
++++ b/crates/miner-backend/src/cpu.rs
+@@ -172,6 +172,7 @@
+                             gid = gid.wrapping_add(stride * 2);
+                             if done % 4096 < lanes as u64 {
+                                 counter.fetch_add(4096, Ordering::Relaxed);
++        crate::measured_batch(4096);
+                                 if should_stop() || job.expired(start) {
+                                     break;
+                                 }
+--- a/crates/miner-backend/src/metal/salt.rs
++++ b/crates/miner-backend/src/metal/salt.rs
+@@ -171,6 +171,7 @@
+                     reporter,
+                 );
+                 hashes += job.tuning.round_size as u64;
++        crate::measured_batch(job.tuning.round_size as u64);
+                 meter.sample(hashes);
+                 let rate = meter.rate();
+                 reporter.on_speed(rate, &[rate]);
+--- a/crates/miner-backend/src/opencl/salt.rs
++++ b/crates/miner-backend/src/opencl/salt.rs
+@@ -253,6 +253,7 @@
+         read_event.wait().map_err(cl_err("result read failed"))?;
+ 
+         run.counter.fetch_add(round_size as u64, Ordering::Relaxed);
++        crate::measured_batch(round_size as u64);
+ 
+         if job.is_exact() {
+             // Slot 0 counts this round's matches, including any the buffer had
+--- a/crates/miner-backend/src/cpu.rs
++++ b/crates/miner-backend/src/cpu.rs
+@@ -179,6 +179,7 @@
+                             }
+                         }
+                         counter.fetch_add(done % 4096, Ordering::Relaxed);
++                        crate::measured_batch(done % 4096);
+                     }
+                 });
+             }

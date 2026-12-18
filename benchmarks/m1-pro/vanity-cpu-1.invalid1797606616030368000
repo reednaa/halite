@@ -1,0 +1,18 @@
+2026-12-18T15:10:15.883155+00:00 PREFIX=deadbeefcafebabe MEASURE=60 RAYON_NUM_THREADS=10 ../vanity/target/release/vanity --backend cpu --mode first-match
+vanity — CREATE2 address miner for Foundry
+
+Running forge build…
+Found 1 deployable contract artifact(s) in ../fixture/out
+
+
+Search configuration
+  Contract: src/Bench.sol:Bench
+  CREATE2 deployer: 0x4e59b44847b379578588920ca78fbf26c0b4956c
+  Prefix: 0xdeadbeefcafebabe
+  Suffix: any
+  Init code hash: 0x2a767bea4714ee0f5809f0017834d80df165ac1be678f811890bfd51b0ab0beb
+  Expected attempts: about 18,446,744,073,709,551,616
+  Backend: CPU (Rayon)
+
+Error: search confirmation was interrupted: IO error: not a terminal: not a terminal
+INVALID 1 2026-12-18T15:10:16.030234+00:00

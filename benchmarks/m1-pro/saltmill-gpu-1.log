@@ -1,0 +1,25 @@
+2026-12-18T16:33:10.291924+00:00 PREFIX=deadbeefcafebabe MEASURE=60 RAYON_NUM_THREADS=10 ../saltmill/target/release/saltmill --scheme create2 --factory 0x4e59b44847b379578588920ca78fbf26c0b4956c --guard none --init-code-hash 0x2a767bea4714ee0f5809f0017834d80df165ac1be678f811890bfd51b0ab0beb --seed 00000000 --prefix deadbeefcafebabe --compute gpu --backend metal
+GPU Metal · Apple M1 Pro
+
+POINT 0 0 67108864
+2026-12-18T16:33:10.639278+00:00 thermal 0 AC True
+10s: 2.42 billion salts tried, 241.3 M/s, 0 found
+
+POINT 10 10084148042 2550136832
+2026-12-18T16:33:20.722863+00:00 thermal 0 AC True
+20s: 4.90 billion salts tried, 247.7 M/s, 0 found
+30s: 7.38 billion salts tried, 247.8 M/s, 0 found
+
+POINT 20 20133510250 7516192768
+2026-12-18T16:33:40.853600+00:00 thermal 0 AC True
+40s: 9.87 billion salts tried, 248.2 M/s, 0 found
+
+POINT 30 30196820875 9999220736
+2026-12-18T16:33:50.916173+00:00 thermal 0 AC True
+50s: 12.35 billion salts tried, 248.2 M/s, 0 found
+1m 0s: 14.76 billion salts tried, 241.5 M/s, 0 found
+1m 10s: 17.31 billion salts tried, 254.6 M/s, 0 found
+
+POINT 60 60219842083 17448304640
+2026-12-18T16:34:20.942808+00:00 thermal 0 AC True
+VALID END 2026-12-18T16:34:20.942931+00:00

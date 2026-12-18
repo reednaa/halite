@@ -1,0 +1,32 @@
+2026-12-18T15:19:13.299737+00:00 PREFIX=deadbeefcafebabe MEASURE=60 RAYON_NUM_THREADS=10 ../vanity/target/release/vanity --backend cpu --mode first-match
+vanity — CREATE2 address miner for Foundry
+
+Running forge build…
+Found 1 deployable contract artifact(s) in ../fixture/out
+
+
+Search configuration
+  Contract: src/Bench.sol:Bench
+  CREATE2 deployer: 0x4e59b44847b379578588920ca78fbf26c0b4956c
+  Prefix: 0xdeadbeefcafebabe
+  Suffix: any
+  Init code hash: 0x2a767bea4714ee0f5809f0017834d80df165ac1be678f811890bfd51b0ab0beb
+  Expected attempts: about 18,446,744,073,709,551,616
+  Backend: CPU (Rayon)
+
+
+POINT 0 0 262144
+2026-12-18T15:19:13.501183+00:00 thermal 0 AC True
+
+POINT 10 10000675417 294125568
+2026-12-18T15:19:23.543399+00:00 thermal 0 AC True
+
+POINT 20 20007726875 902037504
+2026-12-18T15:19:43.526624+00:00 thermal 0 AC True
+
+POINT 30 30004992500 1203240960
+2026-12-18T15:19:53.525559+00:00 thermal 0 AC True
+
+POINT 60 60003096583 2118647808
+2026-12-18T15:20:23.488007+00:00 thermal 0 AC True
+VALID END 2026-12-18T15:20:23.488181+00:00

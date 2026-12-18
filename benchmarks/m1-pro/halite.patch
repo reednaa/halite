@@ -1,0 +1,39 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -37,3 +37,26 @@
+ 
+ pub mod engine;
+ pub mod odds;
++
++pub(crate) fn measured_batch(n: u64) {
++    use std::{sync::{Mutex,OnceLock},time::Instant};
++    static LIMIT: OnceLock<u64> = OnceLock::new();
++    let limit = *LIMIT.get_or_init(|| std::env::var("MEASURE").unwrap_or_default().parse().unwrap_or(0));
++    if limit == 0 {return;}
++    static STATE: Mutex<(Option<Instant>,u64,u64)> = Mutex::new((None,0,0));
++    let mut s = STATE.lock().unwrap();
++    let now = Instant::now();
++    let elapsed = now.duration_since(*s.0.get_or_insert(now));
++    s.1 += n;
++    if elapsed.as_secs() < s.2 {return;}
++    eprintln!("\nPOINT {} {} {}", s.2, elapsed.as_nanos(), s.1);
++    if s.2 == 0 {s.0 = Some(now); s.2 = 10; return;}
++    if s.2 == 10 {
++        // use 20 as first post-warmup checkpoint
++        s.0 = Some(now);
++        s.2 = 20;
++        return;
++    }
++    if s.2 == limit {std::process::exit(0);}
++    s.2 = match s.2 {20=>30,30=>60,660=>710,710=>720,t=>t+60};
++}
+--- a/src/engine/mod.rs
++++ b/src/engine/mod.rs
+@@ -298,6 +298,7 @@
+             Device::Checkpoint => unreachable!(),
+         }
+         work.complete(batch, candidate.map_or(0, |c| c.score));
++        crate::measured_batch(batch.len as u64);
+         Ok(changed)
+     }
+ 

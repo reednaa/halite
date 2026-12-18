@@ -1,0 +1,77 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -346,3 +346,26 @@
+         assert_ne!(tags(&plan, None).unwrap().0, tags(&plan, None).unwrap().1);
+     }
+ }
++
++pub(crate) fn measured_batch(n: u64) {
++    use std::{sync::{Mutex,OnceLock},time::Instant};
++    static LIMIT: OnceLock<u64> = OnceLock::new();
++    let limit = *LIMIT.get_or_init(|| std::env::var("MEASURE").unwrap_or_default().parse().unwrap_or(0));
++    if limit == 0 {return;}
++    static STATE: Mutex<(Option<Instant>,u64,u64)> = Mutex::new((None,0,0));
++    let mut s = STATE.lock().unwrap();
++    let now = Instant::now();
++    let elapsed = now.duration_since(*s.0.get_or_insert(now));
++    s.1 += n;
++    if elapsed.as_secs() < s.2 {return;}
++    eprintln!("\nPOINT {} {} {}", s.2, elapsed.as_nanos(), s.1);
++    if s.2 == 0 {s.0 = Some(now); s.2 = 10; return;}
++    if s.2 == 10 {
++        // use 20 as first post-warmup checkpoint
++        s.0 = Some(now);
++        s.2 = 20;
++        return;
++    }
++    if s.2 == limit {std::process::exit(0);}
++    s.2 = match s.2 {20=>30,30=>60,660=>710,710=>720,t=>t+60};
++}
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -184,6 +184,7 @@
+     /// Record `n` candidates tried.
+     pub fn add_tried(&self, n: u64) {
+         self.tried.fetch_add(n, Ordering::Relaxed);
++        crate::measured_batch(n);
+     }
+ 
+     pub fn tried(&self) -> u64 {
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -175,6 +175,7 @@
+             .threads
+             .unwrap_or((cores - try_gpu as usize).clamp(1, cpu::MAX_THREADS));
+         miners.extend(cpu::spawn(session, 0..cpu_threads, cpu_tag.clone(), kernel));
++        eprintln!("CPU {}", cpu_label(cpu_threads, kernel));
+         session.set_miner("cpu", cpu_label(cpu_threads, kernel));
+     }
+ 
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -214,7 +214,8 @@
+                     None
+                 }
+                 Ok(Ok(description)) => {
+-                    session.set_miner("gpu", description);
++                    eprintln!("GPU {description}");
++        session.set_miner("gpu", description);
+                     miners.push(handle);
+                     None
+                 }
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -184,7 +184,12 @@
+     /// Record `n` candidates tried.
+     pub fn add_tried(&self, n: u64) {
+         self.tried.fetch_add(n, Ordering::Relaxed);
+-        crate::measured_batch(n);
++        static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++        if n > 4096 { READY.store(true, Ordering::Relaxed); }
++        if READY.load(Ordering::Relaxed) || !*{
++            static HYBRID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++            HYBRID.get_or_init(|| std::env::args().any(|v| v=="hybrid"))
++        } { crate::measured_batch(n); }
+     }
+ 
+     pub fn tried(&self) -> u64 {

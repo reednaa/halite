@@ -1,0 +1,31 @@
+2026-12-18T16:47:02.395628+00:00 PREFIX=deadbeefcafebabe MEASURE=60 RAYON_NUM_THREADS=10 ../halite/target/release/halite --deployer 0x4e59b44847b379578588920ca78fbf26c0b4956c --init-code-hash 0x2a767bea4714ee0f5809f0017834d80df165ac1be678f811890bfd51b0ab0beb --prefix deadbeefcafebabe --start 0 --backend cpu --no-tui --threads 10
+Mining prefix deadbeefcafebabe · 10 CPU threads · GPU off
+
+POINT 0 0 65536
+2026-12-18T16:47:02.576906+00:00 thermal 0 AC True
+00:00:05  147.28 MH/s  736,559,104 salts  nominal
+
+POINT 10 10004852958 1472266240
+2026-12-18T16:47:12.455171+00:00 thermal 0 AC True
+00:00:10  147.11 MH/s  1,473,249,280 salts  nominal
+00:00:15  147.98 MH/s  2,223,112,192 salts  nominal
+00:00:20  148.12 MH/s  2,967,011,328 salts  nominal
+00:00:25  148.38 MH/s  3,717,595,136 salts  nominal
+
+POINT 20 20000732042 4450615296
+2026-12-18T16:47:32.448954+00:00 thermal 0 AC True
+00:00:30  148.27 MH/s  4,459,331,584 salts  nominal
+00:00:35  148.23 MH/s  5,202,378,752 salts  nominal
+
+POINT 30 30002388917 5925896192
+2026-12-18T16:47:42.549010+00:00 thermal 0 AC True
+00:00:40  148.17 MH/s  5,942,280,192 salts  nominal
+00:00:45  147.99 MH/s  6,676,086,784 salts  nominal
+00:00:50  147.88 MH/s  7,410,810,880 salts  nominal
+00:00:55  147.75 MH/s  8,143,241,216 salts  nominal
+00:01:00  147.65 MH/s  8,877,965,312 salts  nominal
+00:01:05  147.57 MH/s  9,611,313,152 salts  nominal
+
+POINT 60 60000528167 10323034112
+2026-12-18T16:48:12.440081+00:00 thermal 0 AC True
+VALID END 2026-12-18T16:48:12.440245+00:00

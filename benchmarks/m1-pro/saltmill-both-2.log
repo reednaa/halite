@@ -1,0 +1,26 @@
+2026-12-18T16:59:15.270558+00:00 PREFIX=deadbeefcafebabe MEASURE=60 RAYON_NUM_THREADS=10 ../saltmill/target/release/saltmill --scheme create2 --factory 0x4e59b44847b379578588920ca78fbf26c0b4956c --guard none --init-code-hash 0x2a767bea4714ee0f5809f0017834d80df165ac1be678f811890bfd51b0ab0beb --seed 00000000 --prefix deadbeefcafebabe --compute hybrid --threads 10 --backend metal
+CPU 10 threads · 2-way SHA3 NEON
+GPU Metal · Apple M1 Pro
+
+POINT 0 0 67108864
+2026-12-18T16:59:15.689053+00:00 thermal 0 AC True
+10s: 3.47 billion salts tried, 347.0 M/s, 0 found
+
+POINT 10 10000019917 3608641536
+2026-12-18T16:59:25.687924+00:00 thermal 0 AC True
+20s: 6.98 billion salts tried, 349.9 M/s, 0 found
+30s: 10.41 billion salts tried, 342.9 M/s, 0 found
+
+POINT 20 20000058083 10472275968
+2026-12-18T16:59:45.728957+00:00 thermal 0 AC True
+40s: 13.88 billion salts tried, 345.7 M/s, 0 found
+
+POINT 30 30000056375 13935300608
+2026-12-18T16:59:55.641519+00:00 thermal 0 AC True
+50s: 17.33 billion salts tried, 344.5 M/s, 0 found
+1m 0s: 20.78 billion salts tried, 345.2 M/s, 0 found
+1m 10s: 24.23 billion salts tried, 343.8 M/s, 0 found
+
+POINT 60 60000018125 24281624576
+2026-12-18T17:00:25.631757+00:00 thermal 0 AC True
+VALID END 2026-12-18T17:00:25.631902+00:00

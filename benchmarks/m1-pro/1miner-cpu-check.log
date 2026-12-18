@@ -1,0 +1,31 @@
+PREFIX=cafe MEASURE=0 RAYON_NUM_THREADS=10 ../1miner/target/release/1miner create2 --deployer 0x4e59b44847b379578588920ca78fbf26c0b4956c --init-code-hash 0x2a767bea4714ee0f5809f0017834d80df165ac1be678f811890bfd51b0ab0beb --exact cafe --backend cpu --threads 10 --seconds 1
+Mode: create2 via cpu
+Devices:
+  GPU0: CPU (10 threads), 0 bytes available, 10 compute units
+Deployer: 0x4e59b44847b379578588920ca78fbf26c0b4956c
+
+Exact: reporting every address matching 1 mask in full, up to 256 per round per device.
+
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0xe245b7ec920167200fe90b157f3fb70338707bece677ebc75a5c6db512182cc2  Address: 0xcafE5D740c25DF06E9FB9c6A5f9b5b3738d6605d
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0xe245b7ec920167b68dea0b157f3fb70338707bece677ebc75a5c6db512182cc2  Address: 0xCAFE6A81a547d49581Ed3fe096e7F41408E38769
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0xe245b7ec920167d3cdec0b157f3fb70338707bece677ebc75a5c6db512182cc2  Address: 0xCAfe51092383B24B9c4b6417abE68f3862c6938F
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0xe245b7ec920167e5ebec0b157f3fb70338707bece677ebc75a5c6db512182cc2  Address: 0xCAfE2b941A3111D9a8012F8Cd62b4b631eEB9c28
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0xe245b7ec920167a711ee0b157f3fb70338707bece677ebc75a5c6db512182cc2  Address: 0xCaFeDE010B33757E2237da6e70b31efFa1D0A854
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0xe245b7ec920167b6c3ed0b157f3fb70338707bece677ebc75a5c6db512182cc2  Address: 0xcAFE9c73CB8aCace9Ced7699B23cA54c4b69e90c
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0xe245b7ec920167db5bef0b157f3fb70338707bece677ebc75a5c6db512182cc2  Address: 0xcafe958E66dBF352bf05b5176AbC80421515922d
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0xe245b7ec92016712e3ef0b157f3fb70338707bece677ebc75a5c6db512182cc2  Address: 0xcAFE59421CfE0A46396b29e41D7ad1E71B4307ad
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0xe245b7ec92016739abf10b157f3fb70338707bece677ebc75a5c6db512182cc2  Address: 0xcaFED1061D4046C54e73b9f2A7007D2eb0e250f7
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0xe245b7ec9201
+
+cast create2 --deployer 0x4e59b44847b379578588920ca78fbf26c0b4956c --init-code 0x6080604052348015600e575f5ffd5b50603e80601a5f395ff3fe60806040525f5ffdfea2646970667358221220292480c99738ea4af0e92c6ce180b24d6c65ddb49599a825c0e173458fe2446764736f6c63430008250033 --salt 0xe245b7ec920167200fe90b157f3fb70338707bece677ebc75a5c6db512182cc2
+0xcafE5D740c25DF06E9FB9c6A5f9b5b3738d6605d	0xe245b7ec920167200fe90b157f3fb70338707bece677ebc75a5c6db512182cc2

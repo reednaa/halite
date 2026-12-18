@@ -212,6 +212,25 @@ On Apple Silicon each CPU worker hashes eight salts per loop. It interleaves thr
 
 ### Benchmarked on Apple M1 Pro
 
+#### CREATE2 prefix search
+
+Each miner searched for the same CREATE2 prefix `deadbeefcafebabe` on an Apple M1 Pro (10 CPU cores, 16 GPU cores). Rates are medians of three trials in **MH/s** after a 10-second warmup. The 30 s reading covers seconds 20–30. The 60 s reading averages the entire trial.
+
+| Miner | CPU 30 s | CPU 60 s | Metal 30 s | Metal 60 s | CPU + Metal 30 s | CPU + Metal 60 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Halite | 147.50 | 147.51 | 319.89 | 319.99 | 435.51 | 435.88 |
+| Saltmill | 103.23 | 103.03 | 246.74 | 247.40 | 344.88 | 344.44 |
+| Vanity | 30.65 | 30.41 | 139.28 | 140.57 | — | — |
+| 1miner | 89.24 | 88.09 | 196.90 | 197.57 | — | — |
+
+Vanity and 1miner run CPU and GPU searches separately. On OpenCL, 1miner reached 199.39 MH/s at 30 s and averaged 199.48 MH/s over 60 s.
+
+Adding ten CPU workers changed the 60-second Metal median by +36.2% for Halite and +39.2% for Saltmill.
+
+See [benchmark inputs, revisions and individual trials](BENCHMARKS.md).
+
+#### Earlier Halite measurements with the default benchmark input
+
 | Configuration | Specification |
 | --- | --- |
 | Processor | Apple M1 Pro |

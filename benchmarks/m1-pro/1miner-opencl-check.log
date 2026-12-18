@@ -1,0 +1,31 @@
+PREFIX=cafe MEASURE=0 RAYON_NUM_THREADS=10 ../1miner/target/release/1miner create2 --deployer 0x4e59b44847b379578588920ca78fbf26c0b4956c --init-code-hash 0x2a767bea4714ee0f5809f0017834d80df165ac1be678f811890bfd51b0ab0beb --exact cafe --backend opencl --seconds 1
+Mode: create2 via opencl
+Kernel: keccak=tuned
+Devices:
+  GPU0: Apple M1 Pro, 12713115648 bytes available, 16 compute units, driver 1.2 1.0
+Deployer: 0x4e59b44847b379578588920ca78fbf26c0b4956c
+
+Exact: reporting every address matching 1 mask in full, up to 256 per round per device.
+
+[2K
+Speed: 0.000 MH/s[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0x2ee3891fc11c40e5b636629ab25da7538ed0f34df8e8b71648c885ba44a4882b  Address: 0xCaFe16F44E018494becD3CCAA140E016422E7AA4
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0x2ee3891fc11c404ff336629ab25da7538ed0f34df8e8b71648c885ba44a4882b  Address: 0xCaFE8b9E903373187058F06673ff261bB62C8229
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0x2ee3891fc11c405e733a629ab25da7538ed0f34df8e8b71648c885ba44a4882b  Address: 0xcAfE6BEEa5853329b7BC427b33eF7fed78e63832
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0x2ee3891fc11c40e8893a629ab25da7538ed0f34df8e8b71648c885ba44a4882b  Address: 0xcaFE08fA0E3dA6f0fd083AA38493Bfa570059fC9
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0x2ee3891fc11c4078063b629ab25da7538ed0f34df8e8b71648c885ba44a4882b  Address: 0xcafEdB5a9AAB97f8F51ff301dA327DcC495EDbcd
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0x2ee3891fc11c4044663c629ab25da7538ed0f34df8e8b71648c885ba44a4882b  Address: 0xcafE28430eeCD6ACB8a8D6804AeB2FBd9A22883d
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0x2ee3891fc11c40b3f93c629ab25da7538ed0f34df8e8b71648c885ba44a4882b  Address: 0xcAFe5C870A85FA8770471557c4f789dd011A907e
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0x2ee3891fc11c40d80d3d629ab25da7538ed0f34df8e8b71648c885ba44a4882b  Address: 0xCaFE8b90Faa2413405f9825B26658E84b75cb559
+[2K
+  Time:     0s  Mask:   cafe  GPU0  Salt: 0x2ee3891fc11c4092543d629ab25da7538ed0f34df8e8b71648c885ba44a4882b  Address: 0xCAFE0FE99a7cBE32EE1b65dE3b4018DbA3
+
+cast create2 --deployer 0x4e59b44847b379578588920ca78fbf26c0b4956c --init-code 0x6080604052348015600e575f5ffd5b50603e80601a5f395ff3fe60806040525f5ffdfea2646970667358221220292480c99738ea4af0e92c6ce180b24d6c65ddb49599a825c0e173458fe2446764736f6c63430008250033 --salt 0x2ee3891fc11c40e5b636629ab25da7538ed0f34df8e8b71648c885ba44a4882b
+0xCaFe16F44E018494becD3CCAA140E016422E7AA4	0x2ee3891fc11c40e5b636629ab25da7538ed0f34df8e8b71648c885ba44a4882b
