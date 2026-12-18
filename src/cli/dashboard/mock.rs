@@ -43,7 +43,8 @@ pub fn run(style: CurveStyle, theme: Theme) -> Result<()> {
                 init_code_hash: [0xab; 32],
             },
             salt_prefix: [0x45; 24],
-        },
+        }
+        .into(),
         goal: Goal::default(),
         target: Default::default(),
         limits: halite::engine::Limits {

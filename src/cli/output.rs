@@ -1,7 +1,7 @@
 use super::checkpoint::Plan;
 use anyhow::Result;
 use halite::{
-    Address, Deployment, Goal, Rank, Salt, checksum,
+    Address, Factory, Goal, Method, Rank, Salt, SaltDerivation, checksum,
     engine::{Device, Miner, Progress, Reason},
 };
 use serde_json::{Value, json};
@@ -104,7 +104,46 @@ pub fn grouped(n: u128) -> String {
     s
 }
 
-fn details(addr: &Address, salt: &Salt, goal: &Goal) -> Value {
+fn describe(data: &mut Value, factory: &Factory) {
+    let deployment = factory.deployment;
+    data["deployer"] = json!(checksum(&deployment.deployer));
+    let hash = json!(format!("0x{}", hex::encode(deployment.init_code_hash)));
+    match factory.method {
+        Method::Create2 => {
+            data["method"] = json!("create2");
+            data["init_code_hash"] = hash;
+        }
+        Method::Create3 => {
+            data["method"] = json!("create3");
+            data["proxy_init_code_hash"] = hash;
+        }
+    }
+    data["salt_derivation"] = match &factory.derivation {
+        SaltDerivation::Raw => json!("raw"),
+        SaltDerivation::Keccak(prefix) => {
+            data["salt_hash_prefix"] = json!(format!("0x{}", hex::encode(prefix)));
+            json!("keccak")
+        }
+        SaltDerivation::CreateX { caller, chain_id } => {
+            data["caller"] = json!(caller.as_ref().map(checksum));
+            data["chain_id"] = json!(chain_id.map(|id| format!("0x{}", hex::encode(id))));
+            json!("createx")
+        }
+    };
+}
+
+pub fn factory_label(factory: &Factory) -> &'static str {
+    match (&factory.derivation, factory.method) {
+        (SaltDerivation::Raw, Method::Create2) => "CREATE2",
+        (SaltDerivation::Raw, Method::Create3) => "CREATE3",
+        (SaltDerivation::CreateX { .. }, Method::Create2) => "CreateX CREATE2",
+        (SaltDerivation::CreateX { .. }, Method::Create3) => "CreateX CREATE3",
+        (SaltDerivation::Keccak(_), Method::Create2) => "CREATE2 + derived salt",
+        (SaltDerivation::Keccak(_), Method::Create3) => "CREATE3 + derived salt",
+    }
+}
+
+fn details(addr: &Address, salt: &Salt, goal: &Goal, factory: &Factory, effective: &Salt) -> Value {
     let rank = Rank::of(addr);
     let mut data = json!({
         "address":checksum(addr),
@@ -115,6 +154,12 @@ fn details(addr: &Address, salt: &Salt, goal: &Goal) -> Value {
         "trailing_zeros":addr.iter().rev().take_while(|&&x|x==0).count(),
         "score":rank.score(),
     });
+    if factory.derivation != SaltDerivation::Raw {
+        data["effective_salt"] = json!(format!("0x{}", hex::encode(effective)));
+    }
+    if factory.method == Method::Create3 {
+        data["proxy"] = json!(checksum(&factory.deployment.address(effective)));
+    }
     if goal.is_ranked() {
         data["zero_run_digits"] = json!(goal.zero_run(addr));
         data["score"] = json!(goal.score(addr));
@@ -123,9 +168,15 @@ fn details(addr: &Address, salt: &Salt, goal: &Goal) -> Value {
 }
 
 pub fn report(plan: &Plan, miner: &Miner, state: &Progress) -> Value {
-    let job = plan.job;
+    let job = &plan.job;
     let best = state.best.map(|r| {
-        let mut data = details(&r.address, &job.salt(r.counter), &plan.goal);
+        let mut data = details(
+            &r.address,
+            &job.salt(r.counter),
+            &plan.goal,
+            job.factory(),
+            &job.effective_salt(r.counter),
+        );
         data["counter"] = json!(r.counter);
         data["device"] = json!(device(r.device));
         data
@@ -136,10 +187,8 @@ pub fn report(plan: &Plan, miner: &Miner, state: &Progress) -> Value {
         Reason::Exhausted => "exhausted",
         Reason::Stopped => "stopped",
     });
-    json!({
-        "deployer":checksum(&job.deployment.deployer),
-        "init_code_hash":format!("0x{}",hex::encode(job.deployment.init_code_hash)),
-        "salt_prefix":format!("0x{}",hex::encode(job.salt_prefix)),
+    let mut data = json!({
+        "salt_prefix":format!("0x{}",hex::encode(job.salt_prefix())),
         "goal":plan.goal.to_string(),
         "benchmark":plan.limits.benchmark,
         "start":plan.limits.start,
@@ -154,7 +203,9 @@ pub fn report(plan: &Plan, miner: &Miner, state: &Progress) -> Value {
         "thermal_state":thermal(),
         "reason":reason,
         "best":best,
-    })
+    });
+    describe(&mut data, job.factory());
+    data
 }
 
 pub fn append(file: &mut impl Write, plan: &Plan, miner: &Miner, state: &Progress) -> Result<()> {
@@ -165,21 +216,31 @@ pub fn append(file: &mut impl Write, plan: &Plan, miner: &Miner, state: &Progres
     Ok(())
 }
 
-fn verify_command(deployment: &Deployment, salt: &Salt) -> String {
-    format!(
-        "cast create2 --deployer {} --init-code-hash 0x{} --salt 0x{}",
+fn verification(factory: &Factory, effective: &Salt) {
+    let deployment = factory.deployment;
+    if factory.derivation != SaltDerivation::Raw {
+        println!("Effective 0x{}", hex::encode(effective));
+    }
+    let inputs = format!(
+        "{} --init-code-hash 0x{} --salt 0x{}",
         checksum(&deployment.deployer),
         hex::encode(deployment.init_code_hash),
-        hex::encode(salt)
-    )
+        hex::encode(effective)
+    );
+    if factory.method == Method::Create3 {
+        println!("Proxy     {}", checksum(&deployment.address(effective)));
+        println!(r#"Verify    cast compute-address "$(cast compute-address {inputs})" --nonce 1"#);
+    } else {
+        println!("Verify    cast create2 --deployer {inputs}");
+    }
 }
 
-pub fn verify(deployment: Deployment, salt: Salt, goal: &Goal, json: bool) -> Result<()> {
-    let a = deployment.address(&salt);
+pub fn verify(factory: Factory, salt: Salt, goal: &Goal, json: bool) -> Result<()> {
+    let effective = factory.effective_salt(&salt)?;
+    let a = factory.address_from_effective_salt(&effective);
     if json {
-        let mut data = details(&a, &salt, goal);
-        data["deployer"] = json!(checksum(&deployment.deployer));
-        data["init_code_hash"] = json!(format!("0x{}", hex::encode(deployment.init_code_hash)));
+        let mut data = details(&a, &salt, goal, &factory, &effective);
+        describe(&mut data, &factory);
         data["matches"] = json!(goal.matches(&a));
         writeln!(std::io::stdout(), "{data}")?;
     } else {
@@ -189,7 +250,7 @@ pub fn verify(deployment: Deployment, salt: Salt, goal: &Goal, json: bool) -> Re
         if goal.ranked_prefix() != Some("") {
             println!("Match     {} ({goal})", goal.matches(&a));
         }
-        println!("Verify    {}", verify_command(&deployment, &salt));
+        verification(&factory, &effective);
     }
     Ok(())
 }
@@ -229,14 +290,14 @@ pub fn summary(plan: &Plan, miner: &Miner, state: &Progress, json: bool) -> Resu
         if plan.goal.is_ranked() {
             println!("Rank      {}", rank_line(&plan.goal, &hit.address));
         }
-        println!("Verify    {}", verify_command(&plan.job.deployment, &salt));
+        verification(plan.job.factory(), &plan.job.effective_salt(hit.counter));
     } else {
         println!("No match in the searched range.");
     }
     if state.next <= u128::from(u64::MAX) {
         println!(
             "Continue  --salt-prefix 0x{} --start {}",
-            hex::encode(plan.job.salt_prefix),
+            hex::encode(plan.job.salt_prefix()),
             state.next
         );
     }

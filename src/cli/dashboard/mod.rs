@@ -360,8 +360,15 @@ impl View {
         if w >= 38 {
             f.right(0, label, &format!("{status}   {time}"));
         }
+        let factory = plan.job.factory();
+        let mut goal = plan.goal.to_string();
+        if factory.method == halite::Method::Create3
+            || factory.derivation != halite::SaltDerivation::Raw
+        {
+            goal = format!("{}  ·  {goal}", super::output::factory_label(factory));
+        }
         if h < 18 || w < 76 {
-            f.put(0, 1, Muted, &plan.goal.to_string());
+            f.put(0, 1, Muted, &goal);
             f.put(
                 0,
                 2,
@@ -403,7 +410,6 @@ impl View {
             }
             f.put((w - info.chars().count()) / 2, 0, Muted, &info);
         }
-        let mut goal = plan.goal.to_string();
         if let Some(n) = plan.limits.stop_zeros {
             goal.push_str(&format!("  ·  target {n}"));
         }
@@ -475,14 +481,26 @@ impl View {
         let history = self.distribution(f, plan, p, self.stats.cpu + self.stats.gpu);
         if h >= 20 {
             let bottom = h - 4;
+            let proxy = factory.method == halite::Method::Create3;
+            let label = match (proxy, w) {
+                (true, 76) => "PROXY",
+                (true, _) => "PROXY HASH",
+                _ => "INIT HASH",
+            };
+            let column = (label.len() + 1).max(10);
             f.put(0, bottom, Muted, "DEPLOYER");
-            f.put(10, bottom, Text, &checksum(&plan.job.deployment.deployer));
-            f.put(0, bottom + 1, Muted, "INIT HASH");
             f.put(
-                10,
+                column,
+                bottom,
+                Text,
+                &checksum(&factory.deployment.deployer),
+            );
+            f.put(0, bottom + 1, Muted, label);
+            f.put(
+                column,
                 bottom + 1,
                 Text,
-                &format!("0x{}", hex::encode(plan.job.deployment.init_code_hash)),
+                &format!("0x{}", hex::encode(factory.deployment.init_code_hash)),
             );
             if bottom > history + 2 {
                 f.put(0, history, Muted, "RECENT RECORDS");
@@ -587,7 +605,8 @@ mod tests {
                     init_code_hash: keccak256(&[0]),
                 },
                 salt_prefix: [0; 24],
-            },
+            }
+            .into(),
             goal: Goal::default(),
             limits: Limits {
                 duration: Some(Duration::from_secs(120)),
@@ -680,7 +699,7 @@ mod tests {
                     "99%",
                     &format!("0x{}", hex::encode(plan.job.salt(0))),
                     &checksum(&FOUNDRY),
-                    &hex::encode(plan.job.deployment.init_code_hash),
+                    &hex::encode(plan.job.factory().deployment.init_code_hash),
                 ] {
                     assert!(text.contains(expected), "{expected:?} missing\n{text}");
                 }
@@ -763,6 +782,22 @@ mod tests {
         let screen = f.plain();
         for expected in ["Longer run", "0.00× mean since record", "DIGITS", "▲"] {
             assert!(screen.contains(expected), "{screen}");
+        }
+
+        plan.job = halite::Factory::create3(halite::CREATEX)
+            .with_derivation(halite::SaltDerivation::CreateX {
+                caller: None,
+                chain_id: None,
+            })
+            .job([0; 24])
+            .unwrap();
+        for w in [76, 77, 100] {
+            let mut f = Frame::new(w, 24, Default::default());
+            v.draw(&mut f, &plan, &p);
+            let text = f.plain();
+            assert!(text.contains("CreateX CREATE3"));
+            assert!(text.contains("PROXY"));
+            assert!(text.contains(&hex::encode(halite::CREATE3_PROXY_HASH)));
         }
     }
 }

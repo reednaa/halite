@@ -2,9 +2,10 @@
 //! restart point, including when later batches returned new records first.
 
 use super::args::{Cli, Target, fixed};
+use super::factory::FactoryOptions;
 use anyhow::{Context, Result, ensure};
 use halite::{
-    Deployment, Goal, Job, Salt, checksum,
+    Deployment, FactoryJob, Goal, Salt, checksum,
     engine::{Limits, Progress},
 };
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 struct Saved {
     version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    factory: Option<FactoryOptions>,
     deployer: String,
     init_code_hash: String,
     salt_prefix: String,
@@ -36,7 +39,7 @@ struct Hit {
 }
 
 pub struct Plan {
-    pub job: Job,
+    pub job: FactoryJob,
     pub goal: Goal,
     pub limits: Limits,
     pub target: Target,
@@ -49,14 +52,29 @@ impl Plan {
                 lock(File::open(path).with_context(|| format!("opening {}", path.display()))?)?;
             let saved: Saved =
                 serde_json::from_reader(BufReader::new(&handle)).context("invalid checkpoint")?;
-            ensure!(saved.version == 1, "unsupported checkpoint version");
-            let job = Job {
-                deployment: Deployment {
-                    deployer: fixed("checkpoint deployer", &saved.deployer)?,
-                    init_code_hash: fixed("checkpoint init code hash", &saved.init_code_hash)?,
-                },
-                salt_prefix: fixed("checkpoint salt prefix", &saved.salt_prefix)?,
+            ensure!(
+                matches!((saved.version, &saved.factory), (1, None) | (2, Some(_))),
+                "unsupported or incomplete checkpoint version"
+            );
+            let options = saved.factory.unwrap_or_default();
+            ensure!(
+                saved.version == 1
+                    || options.create3
+                    || options.createx
+                    || options.salt_hash_prefix.is_some(),
+                "missing factory settings in version 2 checkpoint"
+            );
+            ensure!(
+                options.createx || options.caller.is_none(),
+                "unexpected checkpoint caller"
+            );
+            let deployment = Deployment {
+                deployer: fixed("checkpoint deployer", &saved.deployer)?,
+                init_code_hash: fixed("checkpoint init code hash", &saved.init_code_hash)?,
             };
+            let job = options
+                .resolve(deployment)?
+                .job(fixed("checkpoint salt prefix", &saved.salt_prefix)?)?;
             let goal = saved.target.goal()?;
             let mut limits = cli.limits();
             limits.start = u64::try_from(saved.next_counter)
@@ -102,11 +120,16 @@ impl Plan {
     }
 
     fn data(&self, state: &Progress) -> Result<Vec<u8>> {
+        let factory = FactoryOptions::saved(self.job.factory());
         let saved = Saved {
-            version: 1,
-            deployer: checksum(&self.job.deployment.deployer),
-            init_code_hash: format!("0x{}", hex::encode(self.job.deployment.init_code_hash)),
-            salt_prefix: format!("0x{}", hex::encode(self.job.salt_prefix)),
+            version: if factory.is_some() { 2 } else { 1 },
+            factory,
+            deployer: checksum(&self.job.factory().deployment.deployer),
+            init_code_hash: format!(
+                "0x{}",
+                hex::encode(self.job.factory().deployment.init_code_hash)
+            ),
+            salt_prefix: format!("0x{}", hex::encode(self.job.salt_prefix())),
             target: self.target.clone(),
             next_counter: state.next,
             best: state.best.map(|r| Hit {
