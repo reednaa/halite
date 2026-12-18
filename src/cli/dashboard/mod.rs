@@ -344,8 +344,7 @@ impl View {
         };
         let label = if p.paused { Gold } else { Mint };
         let time = elapsed(p.elapsed.as_secs());
-        f.put(0, 0, Mint, "CREATE2");
-        f.put(7, 0, Text, "METAL");
+        f.put(0, 0, Mint, "HALITE");
         if w >= 38 {
             f.right(0, label, &format!("{status}   {time}"));
         }
@@ -646,6 +645,9 @@ mod tests {
             let text = f.plain();
 
             assert!(text.lines().all(|row| row.chars().count() == w));
+            if w >= 6 {
+                assert!(text.starts_with("HALITE"));
+            }
             if w >= 44 {
                 assert!(text.contains(&checksum(&address)));
             }
