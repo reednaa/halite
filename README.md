@@ -8,11 +8,15 @@ Halite runs locally on macOS. On Apple Silicon the default search runs ARM CPU w
 
 ## Install
 
-For a source build, use native arm64 Rust 1.96 or newer on Apple Silicon.
-Metal shaders compile at runtime. Foundry is optional.
+On Apple Silicon, install the prebuilt binary with Homebrew.
 
-Download the prebuilt Apple Silicon binary
-from [GitHub Releases](https://github.com/reednaa/halite/releases) or install with Cargo.
+```sh
+brew install reednaa/tap/halite
+```
+
+You can also download the binary from [GitHub Releases](https://github.com/reednaa/halite/releases)
+or build from source with native arm64 Rust 1.96 or newer. Metal shaders compile
+at runtime. Foundry is optional.
 
 ```sh
 cargo install halite --locked
