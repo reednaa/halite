@@ -13,6 +13,10 @@ use std::{
 };
 use work::{Shutdown, Work};
 
+// Four half-sized dispatches kept Metal busy with the same number of
+// outstanding salts as two 2²²-salt dispatches on the M1 Pro.
+const GPU_IN_FLIGHT: usize = 4;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Backend {
     #[default]
@@ -35,7 +39,7 @@ impl Default for Settings {
         Self {
             backend: Backend::Auto,
             threads: 0,
-            gpu_batch: 1 << 22,
+            gpu_batch: 1 << 21,
         }
     }
 }
@@ -62,6 +66,17 @@ impl Limits {
             ensure!(
                 goal.is_zeros() && (1..=20).contains(&n),
                 "the zero-byte target must be 1..20 in most-zeros mode"
+            );
+            let prefix = goal.ranked_prefix().unwrap();
+            let nonzero = prefix
+                .as_bytes()
+                .chunks(2)
+                .filter(|byte| byte.iter().any(|&digit| digit != b'0'))
+                .count();
+            ensure!(
+                usize::from(n) <= 20 - nonzero,
+                "prefix {prefix} permits at most {} zero bytes",
+                20 - nonzero
             );
         }
         ensure!(
@@ -312,7 +327,7 @@ impl Miner {
             state.best.map_or(0, |r| self.goal.score(&r.address)),
         );
         thread::scope(|scope| -> Result<()> {
-            let (tx, rx) = mpsc::sync_channel((self.threads + 2) * 4);
+            let (tx, rx) = mpsc::sync_channel((self.threads + GPU_IN_FLIGHT) * 4);
             let _cleanup = Shutdown(&work);
             #[cfg(target_os = "macos")]
             if let Some(gpu) = &self.gpu {
@@ -369,7 +384,8 @@ impl Miner {
                 }
                 work.command(action);
                 if event == Event::Tick {
-                    tick = Instant::now() + Duration::from_millis(100);
+                    // Poll controls independently of the dashboard redraw rate.
+                    tick = Instant::now() + Duration::from_millis(25);
                 }
             }
             Ok(())
@@ -416,9 +432,9 @@ fn spawn<'scope, 'env>(
 #[cfg(target_os = "macos")]
 fn gpu_worker(gpu: &Gpu, work: &Work, tx: &Results, size: u32) -> Result<()> {
     let stream = gpu.stream();
-    let mut pending = std::collections::VecDeque::with_capacity(2);
+    let mut pending = std::collections::VecDeque::with_capacity(GPU_IN_FLIGHT);
     loop {
-        while pending.len() < 2 {
+        while pending.len() < GPU_IN_FLIGHT {
             let Some((batch, floor)) = work.take(size, pending.is_empty()) else {
                 break;
             };

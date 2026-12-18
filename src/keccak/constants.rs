@@ -33,3 +33,13 @@ pub const fn pi(i: usize) -> usize {
     let (x, y) = (i % 5, i / 5);
     y + 5 * ((2 * x + 3 * y) % 5)
 }
+
+/// (Destination lane, left rotation) for each copy of the variable low
+/// counter before the first chi step. Lane 6 contributes directly and
+/// through theta to columns 0 (rotated one extra bit) and 2.
+pub fn counter_rotations() -> impl Iterator<Item = (usize, u32)> {
+    RHO.into_iter()
+        .enumerate()
+        .filter(|&(i, _)| matches!(i % 5, 0 | 2) || i == 6)
+        .map(|(i, r)| (pi(i), r + u32::from(i % 5 == 0)))
+}

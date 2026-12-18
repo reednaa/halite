@@ -2,8 +2,8 @@
 //! All tail probabilities are accumulated directly, including very rare
 //! cases where subtracting from 1 would lose every significant bit.
 
-use crate::Rank;
-use std::sync::OnceLock;
+use crate::{Goal, Rank};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 /// Probability of at least one occurrence in the 40-digit address.
 /// Track the longest matching suffix so overlapping occurrences are
@@ -42,71 +42,83 @@ pub(crate) fn contains(pattern: &str) -> f64 {
     hit
 }
 
-/// Per-salt probabilities including the cost of matching a ranked prefix.
-pub struct RankOdds(Vec<(u32, f64)>);
+/// Probabilities per salt, including the cost of matching a required prefix.
+/// Construct once per search, outside the mining loop.
+pub struct ZeroOdds(Vec<(u32, f64)>);
 
-impl RankOdds {
-    pub fn for_goal(goal: &crate::Goal) -> Option<Self> {
+impl ZeroOdds {
+    pub fn for_goal(goal: &Goal) -> Option<Self> {
         goal.is_zeros()
-            .then(|| Self::build(goal.ranked_prefix().unwrap()))
+            .then(|| Self::new(goal.ranked_prefix().unwrap()))
     }
 
-    fn build(prefix: &str) -> Self {
-        let fixed = prefix
-            .as_bytes()
-            .chunks_exact(2)
-            .enumerate()
-            .fold(0u32, |mask, (i, pair)| {
-                mask | (u32::from(pair == b"00") << i)
-            });
-        let free = 20 - prefix.len().div_ceil(2);
-        let prefix_mass = 16f64.powi(-(prefix.len() as i32));
-        // A trailing high nibble of zero gives the partial byte a 1/16 chance.
-        let partial = prefix.len() % 2 == 1 && prefix.ends_with('0');
-        let mut layouts = Vec::with_capacity(1 << (free + usize::from(partial)));
-        for count in 0..=usize::from(partial) {
-            let (mask, mass) = match (partial, count) {
-                (true, 1) => (fixed | (1 << (prefix.len() / 2)), prefix_mass / 16.),
-                (true, _) => (fixed, prefix_mass * 15. / 16.),
-                _ => (fixed, prefix_mass),
-            };
-            let weights: Vec<_> = (0..=free)
-                .map(|k| {
-                    mass * (1. / 256f64).powi(k as i32) * (255. / 256f64).powi((free - k) as i32)
-                })
-                .collect();
-            for bits in 0..1u32 << free {
-                let rank = Rank::from_mask(mask | (bits << (20 - free)));
-                layouts.push((rank.score(), weights[bits.count_ones() as usize]));
+    fn new(prefix: &str) -> Self {
+        let prefix_chance = 16f64.powi(-(prefix.len() as i32));
+        let fixed = prefix.len().div_ceil(2);
+        let free = 20 - fixed;
+        let mut mask = 0u32;
+        for (i, byte) in prefix.as_bytes().chunks_exact(2).enumerate() {
+            if byte == b"00" {
+                mask |= 1 << i;
             }
         }
-        layouts.sort_unstable_by_key(|x| x.0);
-        let mut dist = Vec::new();
-        let mut tail = 0.;
-        for group in layouts.chunk_by(|a, b| a.0 == b.0).rev() {
-            tail += group.iter().map(|x| x.1).sum::<f64>();
-            dist.push((group[0].0, tail.min(prefix_mass)));
+        let mut mass = BTreeMap::<u32, f64>::new();
+        let mut add = |bits: u32, weight: f64| {
+            // Count identical scores before weighting, so even the most
+            // common scores require just one floating point addition.
+            let mut scores: Vec<u32> = (0..1u32 << free)
+                .map(|suffix| Rank::from_mask(bits | (suffix << fixed)).score())
+                .collect();
+            scores.sort_unstable();
+            while let Some(&score) = scores.last() {
+                let start = scores.partition_point(|&s| s < score);
+                let count = scores.len() - start;
+                let k = ((score >> 18) - bits.count_ones()) as i32;
+                *mass.entry(score).or_default() += weight
+                    * count as f64
+                    * (1. / 256f64).powi(k)
+                    * (255. / 256f64).powi(free as i32 - k);
+                scores.truncate(start);
+            }
+        };
+        if prefix.len() % 2 == 1 && prefix.ends_with('0') {
+            // The low nibble of this byte is still free. Include both
+            // layouts because the byte can join runs across the boundary.
+            add(mask, 15. / 16.);
+            add(mask | (1 << (fixed - 1)), 1. / 16.);
+        } else {
+            add(mask, 1.);
         }
-        dist.last_mut().unwrap().1 = prefix_mass;
-        dist.reverse();
-        Self(dist)
-    }
-
-    /// Probability of matching the prefix and reaching at least this score.
-    pub fn tail(&self, score: u32) -> f64 {
-        self.0
-            .get(self.0.partition_point(|&(s, _)| s < score))
-            .map_or(0., |x| x.1)
+        let mut tail = 0.;
+        for p in mass.values_mut().rev() {
+            tail += *p;
+            *p = prefix_chance * tail.min(1.);
+        }
+        // Every matching address reaches the lowest possible score.
+        // Avoid rounding drift when the chart shows the prefix alone.
+        *mass.first_entry().unwrap().get_mut() = prefix_chance;
+        Self(mass.into_iter().collect())
     }
 
     pub fn at_least(&self, n: u8) -> f64 {
         self.tail(u32::from(n) << 18)
     }
+
+    pub fn better(&self, rank: Rank) -> f64 {
+        self.tail(rank.score() + 1)
+    }
+
+    /// Probability of matching the prefix and reaching at least this score.
+    pub fn tail(&self, min_score: u32) -> f64 {
+        self.0
+            .get(self.0.partition_point(|&(s, _)| s < min_score))
+            .map_or(0., |x| x.1)
+    }
 }
 
-fn table() -> &'static RankOdds {
-    static ODDS: OnceLock<RankOdds> = OnceLock::new();
-    ODDS.get_or_init(|| RankOdds::build(""))
+fn table() -> &'static ZeroOdds {
+    static ODDS: OnceLock<ZeroOdds> = OnceLock::new();
+    ODDS.get_or_init(|| ZeroOdds::new(""))
 }
 
 /// Probability of at least `n` zero bytes, regardless of layout.
@@ -116,7 +128,7 @@ pub fn at_least(n: u8) -> f64 {
 
 /// Probability of a strictly better zero-byte ranking in one trial.
 pub fn better(rank: Rank) -> f64 {
-    table().tail(rank.score() + 1)
+    table().better(rank)
 }
 
 #[cfg(test)]
@@ -127,11 +139,11 @@ mod tests {
         let prefix = "a".repeat(38);
         let mass = 16f64.powi(-38);
         for (suffix, zero) in [("", mass / 256.), ("0", mass / 256.), ("1", 0.)] {
-            let odds = RankOdds::build(&format!("{prefix}{suffix}"));
+            let odds = ZeroOdds::new(&format!("{prefix}{suffix}"));
             assert_eq!(odds.at_least(1), zero);
             assert_eq!(odds.tail(Rank::from_mask(1 << 19).score() + 1), 0.);
         }
-        let all = RankOdds::build(&"0".repeat(40));
+        let all = ZeroOdds::new(&"0".repeat(40));
         assert_eq!(all.at_least(20), 2f64.powi(-160));
     }
 
@@ -142,6 +154,42 @@ mod tests {
         assert_eq!(contains(&"f".repeat(40)), 2f64.powi(-160));
         assert!(contains("aaaa") < contains("abcd"));
         assert_eq!(contains(&"0".repeat(39)), 31. * 2f64.powi(-160));
+    }
+
+    #[test]
+    fn ranked_prefix_probabilities_match_exhaustive_suffixes() {
+        // A partially constrained byte can connect the fixed run to a
+        // trailing zero. Enumerate all free digits independently.
+        for end in ["", "0", "a", "00", "0a0", "a0a", "0000"] {
+            let prefix = format!("{}0000{end}", "ab".repeat(16));
+            let goal = Goal::most_zeros(Some(&prefix)).unwrap();
+            let odds = ZeroOdds::for_goal(&goal).unwrap();
+            let digits = 40 - prefix.len();
+            let mut scores = BTreeMap::<Rank, usize>::new();
+            for n in 0..1u32 << (4 * digits) {
+                let mut text = prefix.clone();
+                if digits > 0 {
+                    text.push_str(&format!("{n:0digits$x}"));
+                }
+                let bytes = hex::decode(text).unwrap().try_into().unwrap();
+                *scores.entry(Rank::of(&bytes)).or_default() += 1;
+            }
+            let chance = |n: usize| n as f64 * 2f64.powi(-160);
+            for n in 0..=5 {
+                let count = scores
+                    .iter()
+                    .filter(|(r, _)| r.total >= n)
+                    .map(|(_, c)| *c)
+                    .sum();
+                assert_eq!(odds.at_least(n), chance(count), "{prefix} n={n}");
+            }
+            let mut higher = 0;
+            for (&rank, &count) in scores.iter().rev() {
+                assert_eq!(odds.better(rank), chance(higher), "{prefix} {rank:?}");
+                higher += count;
+                assert_eq!(odds.tail(rank.score()), chance(higher), "{prefix} {rank:?}");
+            }
+        }
     }
     #[test]
     fn exhaustive_layouts() {

@@ -66,7 +66,7 @@ struct View {
     cpu: usize,
     gpu: String,
     chance: Option<f64>,
-    ranks: Option<odds::RankOdds>,
+    zeros: Option<odds::ZeroOdds>,
     record_start: u128,
 }
 
@@ -80,7 +80,7 @@ impl Dashboard {
             return Ok(None);
         }
         let chance = plan.goal.probability();
-        let ranks = odds::RankOdds::for_goal(&plan.goal);
+        let zeros = odds::ZeroOdds::for_goal(&plan.goal);
         let screen = Screen::enter()?;
         Ok(Some(Self {
             _screen: screen,
@@ -95,7 +95,7 @@ impl Dashboard {
                 cpu: miner.threads(),
                 gpu: miner.gpu_name().unwrap_or_else(|| "off".into()),
                 chance,
-                ranks,
+                zeros,
                 record_start: 0,
             },
         }))
@@ -126,7 +126,11 @@ impl Dashboard {
                         return Ok(Action::Stop);
                     }
                     KeyCode::Char(' ' | 'p' | 'P') => {
-                        action = Action::TogglePause;
+                        action = if action == Action::TogglePause {
+                            Action::Continue
+                        } else {
+                            Action::TogglePause
+                        };
                         self.last = None;
                     }
                     KeyCode::Char(c @ ('s' | 'a')) => {
@@ -154,6 +158,11 @@ impl Dashboard {
                 },
                 _ => {}
             }
+        }
+        // The engine applies a pause after this callback. Redraw on the
+        // next tick with the updated state instead of painting stale data.
+        if action == Action::TogglePause {
+            return Ok(action);
         }
         if self
             .last
@@ -453,7 +462,7 @@ mod tests {
             cpu: 10,
             gpu: "Apple M1 Pro".into(),
             chance: None,
-            ranks: odds::RankOdds::for_goal(&plan.goal),
+            zeros: odds::ZeroOdds::for_goal(&plan.goal),
             record_start: 0,
         };
         v.stats.sample(&p);
@@ -494,9 +503,26 @@ mod tests {
             }
         }
 
+        // A new record resets the improvement curve, but a fixed target
+        // still measures all the work done since the session started.
+        plan.limits.stop_zeros = Some(6);
+        let target = Progress {
+            cpu: (1. / v.zeros.as_ref().unwrap().at_least(6)).round() as u128,
+            gpu: 0,
+            ..p
+        };
+        v.record_start = target.total();
+        let mut f = Frame::new(76, 24);
+        v.draw(&mut f, &plan, &target);
+        let screen = f.plain();
+        for expected in ["Target", "1.00× mean this session", "63.21% of runs"] {
+            assert!(screen.contains(expected), "{screen}");
+        }
+
+        plan.limits.stop_zeros = None;
         plan.goal = Goal::ends(Some("cafe"), Some("beef")).unwrap();
         v.chance = plan.goal.probability();
-        v.ranks = None;
+        v.zeros = None;
         let mut f = Frame::new(76, 24);
         v.draw(&mut f, &plan, &Progress { best: None, ..p });
         let screen = f.plain();

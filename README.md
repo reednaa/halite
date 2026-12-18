@@ -98,7 +98,7 @@ Estimated **mean** search times at 350 million salts/s assume independent, unifo
 | `--stop-zeros 7` anywhere | 972 billion | 46 minutes |
 | `--stop-zeros 8` anywhere | 153 trillion | 5 days |
 
-For fixed ends the expected work is 16 raised to the number of distinct constrained digits. For a count threshold, each of the 20 bytes has probability 1/256 of being zero. The dashboard also accounts for overlaps in inclusion searches and the tie-breakers required to beat the current record.
+For fixed ends the expected work is 16 raised to the number of distinct constrained digits. With no prefix, each byte has probability 1/256 of being zero. The dashboard accounts for the required prefix, including an odd final digit, when estimating the chance of reaching a threshold or beating the current record. It also accounts for overlaps in inclusion searches.
 
 ### How the score works
 
@@ -147,16 +147,21 @@ The miner searches a 24-byte prefix followed by an unsigned big-endian 64-bit co
 
 ## Performance and testing
 
+See the [optimisation log](OPTIMISATIONS.md) for measured changes, rejected experiments and pending tests.
+
 ```sh
-"$miner" --benchmark --backend cpu --seconds 30
-"$miner" --benchmark --backend gpu --seconds 30
-"$miner" --benchmark --backend both --seconds 30
-"$miner" --benchmark --backend both --contains deadbeef --seconds 30 --json
+"$miner" --benchmark --backend cpu --seconds 30 --no-tui
+"$miner" --benchmark --backend gpu --seconds 30 --no-tui
+"$miner" --benchmark --backend both --seconds 30 --no-tui
+"$miner" --benchmark --backend both --seconds 720 --no-tui
+"$miner" --benchmark --backend both --contains deadbeef --seconds 20 --no-tui
 ```
 
-`--backend auto` uses both devices when Metal is available and explains any CPU fallback. `--backend both` and `--backend gpu` require Metal. GPU mode still uses the host to submit work, rank ties and verify records. The default CPU worker count uses all logical cores. Set `--threads 6` to leave more CPU capacity for other tasks. The default `--gpu-batch 4194304` controls the maximum salts per dispatch. Smaller values reduce stop latency.
+`--backend auto` uses both devices when Metal is available and explains any CPU fallback. `--backend both` and `--backend gpu` require Metal. GPU mode still uses the host to submit work, rank ties and verify records.
 
-On Apple Silicon the CPU implementation uses paired NEON states and the ARM SHA-3 instructions to evaluate Ethereum Keccak. The GPU uses separate 32-bit planes for even and odd lane bits. Both precompute the constant part of the first round and calculate only the required output lanes in the last round.
+By default Halite uses all logical CPU cores and submits up to four Metal commands at a time. Each command searches up to 2,097,152 salts. Set `--threads 6` to leave more CPU capacity for other tasks. Try `--gpu-batch 1048576` for quicker stops. Smaller batches can reduce throughput. Compare settings on the same machine after it has warmed up.
+
+On Apple Silicon each CPU worker hashes eight salts per loop. It interleaves three pairs of NEON states using ARM SHA-3 instructions with two independent hashes in integer registers. Metal splits each 64-bit lane into even and odd bit planes. It rotates each plane by shifting a 64-bit word containing two copies of that plane. Both backends precompute the constant part of the first round and calculate only the required output lanes in the last round.
 
 ### Benchmarked on Apple M1 Pro
 
@@ -168,21 +173,29 @@ On Apple Silicon the CPU implementation uses paired NEON states and the ARM SHA-
 | Toolchain | Rust 1.96.0 |
 | Build | Native arm64, release |
 | CPU workers | 10 when CPU mining is enabled |
-| Metal batch size | 4,194,304 salts |
+| Metal batch size | 2,097,152 salts |
+| Commands in flight | Up to 4 |
 | Power source | AC |
 
-Benchmarks ran sequentially using the default benchmark input.
+Halite averaged **412.91 million salts/s over 12 minutes**, up 15.2% from 358.48 million/s for the original build at `ef37674`. The two releases ran back to back on AC power with their respective defaults, original first. Both used the default benchmark input and found the same winning salt. Foundry verified the address.
+
+| 12-minute run | Salts searched | CPU MH/s | Metal MH/s | Combined MH/s |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 258,109,276,160 | 90.61 | 267.87 | 358.48 |
+| Optimised | 297,303,736,320 | 101.89 | 311.02 | **412.91** |
+
+The optimised build averaged about 414.04 MH/s in the first four minutes and 410.78 MH/s in the last four. macOS reported a fair thermal state throughout both runs.
+
+The shorter measurements use the same input. The most-zeros rows report medians of three 30-second runs per backend in shuffled order. The inclusion row reports one 20-second run.
 
 | Search | Backend | Duration | Million salts/s |
 | --- | --- | ---: | ---: |
-| Most zeros | CPU | 30 s | 107.58 |
-| Most zeros | Metal | 30 s | 296.48 |
-| Most zeros | Both | 30 s | **368.33** |
-| Contains deadbeef | Both | 20 s | 366.12 |
+| Most zeros | CPU | 30 s | 138.93 |
+| Most zeros | Metal | 30 s | 325.08 |
+| Most zeros | Both | 30 s | **423.07** |
+| Contains deadbeef | Both | 20 s | 419.39 |
 
-The combined backend processed 11.06 billion salts in 30 seconds, averaging 99.28 million salts/s on the CPU and 269.05 million salts/s on the GPU.
-
-The CPU and GPU share power and cooling capacity. Throughput varies with temperature, power and background load.
+The CPU and GPU share power and cooling capacity. Their standalone rates do not add up to combined throughput. Temperature, power and background load affect the results.
 
 ### Verification
 
@@ -190,6 +203,7 @@ The CPU and GPU share power and cooling capacity. Throughput varies with tempera
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
+cargo test --release --locked --all-targets
 # Run these additional tests in a macOS session with a visible Metal GPU.
 cargo test --locked --test backends -- --ignored --test-threads=1
 ```

@@ -59,7 +59,7 @@ impl View {
     ) -> usize {
         let prefix = plan.goal.ranked_prefix().unwrap_or_default().len();
         let milestone = |k: u8| {
-            self.ranks.as_ref().map_or_else(
+            self.zeros.as_ref().map_or_else(
                 || 16f64.powi(-((prefix + k as usize) as i32)),
                 |r| r.at_least(k),
             )
@@ -77,7 +77,7 @@ impl View {
             && total > 0
         {
             let equal_or_better = self
-                .ranks
+                .zeros
                 .as_ref()
                 .map_or_else(|| milestone(best.unwrap()), |r| r.tail(hit.rank.score()));
             let weaker = log_survival(equal_or_better, total).exp();
@@ -94,8 +94,8 @@ impl View {
             ("Target", milestone(target), total)
         } else if let Some(hit) = p.best {
             let work = total.saturating_sub(self.record_start);
-            if let Some(r) = &self.ranks {
-                ("Better rank", r.tail(hit.rank.score() + 1), work)
+            if let Some(r) = &self.zeros {
+                ("Better rank", r.better(hit.rank), work)
             } else {
                 let k = best.unwrap() + 1;
                 (

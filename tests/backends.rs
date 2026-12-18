@@ -33,13 +33,21 @@ fn reference(job: Job, goal: &Goal, start: u64, len: u32) -> Option<Candidate> {
     for offset in 0..len {
         let counter = start + u64::from(offset);
         let addr = job.address(counter);
-        if goal.is_zeros() {
-            let score = Rank::of(&addr).score();
-            if best.is_none_or(|b| score > b.score) {
-                best = Some(Candidate { counter, score });
-            }
-        } else if goal.matches(&addr) {
+        if goal.ranked_prefix() != Some("") && !goal.matches(&addr) {
+            continue;
+        }
+        let score = if goal.is_zeros() {
+            Rank::of(&addr).score()
+        } else if let Some(prefix) = goal.ranked_prefix() {
+            hex::encode(addr)[prefix.len()..]
+                .bytes()
+                .take_while(|&digit| digit == b'0')
+                .count() as u32
+        } else {
             return Some(Candidate { counter, score: 0 });
+        };
+        if best.is_none_or(|b| score > b.score) {
+            best = Some(Candidate { counter, score });
         }
     }
     best
@@ -48,7 +56,7 @@ fn reference(job: Job, goal: &Goal, start: u64, len: u32) -> Option<Candidate> {
 fn patterns(text: &str) -> Vec<Goal> {
     let mut goals = Vec::new();
     for n in [
-        1, 2, 3, 5, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 39, 40,
+        1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 39, 40,
     ] {
         goals.push(Goal::ends(Some(&text[..n]), None).unwrap());
         goals.push(Goal::ends(None, Some(&text[40 - n..])).unwrap());
@@ -57,6 +65,13 @@ fn patterns(text: &str) -> Vec<Goal> {
     }
     for i in 0..=35 {
         goals.push(Goal::contains(&text[i..i + 5]).unwrap());
+    }
+    // Exercise the packed matcher on each side of the two lane boundaries,
+    // at odd starts, and at the final possible position.
+    for n in 1..=4 {
+        for start in [0, 1, 7, 8, 22, 23, 24, 39 - n, 40 - n] {
+            goals.push(Goal::contains(&text[start..start + n]).unwrap());
+        }
     }
     goals.push(Goal::contains("ffffffffffffffffffff").unwrap());
     goals
@@ -205,13 +220,12 @@ fn hybrid_finite() {
     finite(Backend::Both);
 }
 
-#[test]
-fn cancellation_and_pause() {
+fn check_controls(backend: Backend) {
     let m = Miner::new(
         job(),
         Goal::default(),
         Settings {
-            backend: Backend::Cpu,
+            backend,
             threads: 2,
             ..Default::default()
         },
@@ -221,7 +235,7 @@ fn cancellation_and_pause() {
     let mut held = Duration::ZERO;
     let result = m
         .run(Limits::default(), |event, p| {
-            if event != Event::Tick {
+            if event != Event::Tick || p.total() == 0 {
                 return Ok(Action::Continue);
             }
             ticks += 1;
@@ -250,6 +264,19 @@ fn cancellation_and_pause() {
         .run(Limits::default(), |_, _| anyhow::bail!("observer error"))
         .unwrap_err();
     assert!(err.to_string().contains("observer error"));
+}
+
+#[test]
+fn cancellation_and_pause() {
+    check_controls(Backend::Cpu);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a visible Metal device"]
+fn metal_cancellation_and_pause() {
+    check_controls(Backend::Gpu);
+    check_controls(Backend::Both);
 }
 
 #[test]
@@ -306,21 +333,7 @@ fn ranked_matrix(gpu: bool) {
             let device = gpu.then(|| halite::metal::Gpu::new(job, &goal).unwrap());
             for len in [1, 128, 129, 32769] {
                 let batch = Batch::new(0, len);
-                let expected = (0..u64::from(len))
-                    .filter_map(|counter| {
-                        let addr = job.address(counter);
-                        let s = hex::encode(addr);
-                        if !s.starts_with(&text[..n]) {
-                            return None;
-                        }
-                        let score = if leading {
-                            s[n..].bytes().take_while(|&c| c == b'0').count() as u32
-                        } else {
-                            Rank::of(&addr).score()
-                        };
-                        Some(Candidate { counter, score })
-                    })
-                    .max_by_key(|c| (c.score, std::cmp::Reverse(c.counter)));
+                let expected = reference(job, &goal, 0, len);
                 let score = expected.map_or(0, |c| c.score);
                 for floor in [0, score, score + 1] {
                     let answer = expected.filter(|c| c.score >= floor);
@@ -356,4 +369,86 @@ fn ranked_cpu() {
 #[ignore = "requires a visible Metal device"]
 fn ranked_metal() {
     ranked_matrix(true);
+}
+
+/// Reproducible deployments with unrelated prefixes, deployers and code hashes.
+/// Search across low-word carries and through the final legal counter. In
+/// particular, a later batch can set the floor before an earlier tie arrives.
+fn varied_searches(backend: Backend) {
+    let mut seed = keccak256(b"Halite backend comparisons");
+    for case in 0..8 {
+        seed = keccak256(&seed);
+        let job = Job {
+            deployment: Deployment {
+                deployer: seed[..20].try_into().unwrap(),
+                init_code_hash: keccak256(&seed[20..]),
+            },
+            salt_prefix: keccak256(&seed[..20])[..24].try_into().unwrap(),
+        };
+        let len = 65_537 + 2 * u32::from(seed[0]);
+        let high = u64::from(u32::from_be_bytes(seed[1..5].try_into().unwrap()));
+        let start = if case % 2 == 0 {
+            ((high | 1) << 32) - u64::from(seed[5]) - 1
+        } else {
+            u64::MAX - u64::from(len - 1)
+        };
+        let text = hex::encode(job.address(start + u64::from(len - 1)));
+        let goals = [
+            Goal::default(),
+            Goal::most_zeros(Some(&text[..1])).unwrap(),
+            Goal::most_leading_zeros(Some(&text[..3])).unwrap(),
+            Goal::most_leading_zeros(None).unwrap(),
+            Goal::ends(Some(&text[..5]), Some(&text[35..])).unwrap(),
+            Goal::contains(&text[7..19]).unwrap(),
+            Goal::contains(&text[23..26]).unwrap(),
+            Goal::contains(&text[5..9]).unwrap(),
+        ];
+        for goal in [&goals[case], &goals[(case + 3) % goals.len()]] {
+            let expected = reference(job, goal, start, len);
+            let miner = Miner::new(
+                job,
+                goal.clone(),
+                Settings {
+                    backend,
+                    threads: 2,
+                    gpu_batch: 8191,
+                },
+            )
+            .unwrap();
+            let result = miner
+                .run(
+                    Limits {
+                        start,
+                        attempts: Some(u64::from(len)),
+                        benchmark: true,
+                        ..Default::default()
+                    },
+                    |_, _| Ok(Action::Continue),
+                )
+                .unwrap();
+            assert_eq!(result.total(), u128::from(len));
+            assert_eq!(result.next, u128::from(start) + u128::from(len));
+            assert_eq!(
+                result.best.map(|r| Candidate {
+                    counter: r.counter,
+                    score: goal.score(&r.address)
+                }),
+                expected,
+                "{backend:?} case {case} {goal}"
+            );
+        }
+    }
+}
+
+#[test]
+fn varied_cpu() {
+    varied_searches(Backend::Cpu);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a visible Metal device"]
+fn varied_metal_and_hybrid() {
+    varied_searches(Backend::Gpu);
+    varied_searches(Backend::Both);
 }

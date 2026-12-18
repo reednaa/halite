@@ -183,3 +183,24 @@ fn ranking_conflicts() {
         );
     }
 }
+
+#[test]
+fn target_accounts_for_partial_prefix_bytes() {
+    for (prefix, possible) in [("000", true), ("00a", false), ("0a0", false)] {
+        let result = run(&[
+            "-i",
+            "00",
+            "--most-zeros",
+            "--prefix",
+            prefix,
+            "--stop-zeros",
+            "20",
+            "--attempts",
+            "1",
+        ]);
+        assert_eq!(result.status.success(), possible, "{prefix}");
+        if !possible {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("at most 19 zero bytes"));
+        }
+    }
+}

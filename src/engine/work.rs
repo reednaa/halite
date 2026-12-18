@@ -29,13 +29,13 @@ impl Cursor {
         self.paused_at.unwrap_or_else(Instant::now) - self.started
     }
 
-    fn take(&mut self, size: u32) -> Option<Batch> {
-        if self.stopped
+    fn done(&self) -> bool {
+        self.stopped
             || self.next == self.end
             || self.time_limit.is_some_and(|lim| self.elapsed() >= lim)
-        {
-            return None;
-        }
+    }
+
+    fn allocate(&mut self, size: u32) -> Batch {
         // The high 32 bits enter the prep step once, not per salt. Split at
         // the carry boundary even for odd user-supplied starts and lengths.
         let start = self.next as u64;
@@ -45,7 +45,7 @@ impl Cursor {
             .min(u128::from(size));
         self.next += count;
         self.inflight.insert(start);
-        Some(Batch::new(start, count as u32))
+        Batch::new(start, count as u32)
     }
 }
 
@@ -73,13 +73,18 @@ impl Work {
     /// GPU workers drain already-submitted work before waiting on pause.
     pub(super) fn take(&self, size: u32, wait: bool) -> Option<(Batch, u32)> {
         let mut cur = self.cursor.lock().unwrap();
-        while cur.paused_at.is_some() && !cur.stopped && cur.next < cur.end {
+        // A pause arriving as the deadline expires must not strand workers
+        // waiting for a resume after the search has already finished.
+        while !cur.done() {
+            if cur.paused_at.is_none() {
+                return Some((cur.allocate(size), cur.floor));
+            }
             if !wait {
                 return None;
             }
             cur = self.resumed.wait(cur).unwrap();
         }
-        cur.take(size).map(|batch| (batch, cur.floor))
+        None
     }
 
     pub(super) fn complete(&self, batch: Batch, score: u32) {
@@ -127,6 +132,21 @@ impl Drop for Shutdown<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pause_at_deadline_is_terminal() {
+        let work = Work::new(
+            &Limits {
+                duration: Some(Duration::from_secs(1)),
+                ..Default::default()
+            },
+            0,
+        );
+        let mut cur = work.cursor.lock().unwrap();
+        cur.started -= Duration::from_secs(1);
+        cur.paused_at = Some(Instant::now());
+        assert!(cur.done());
+    }
+
     #[test]
     fn carry_and_out_of_order_completion() {
         for high in [0, 1, 0xfffffffeu32] {

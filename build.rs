@@ -1,67 +1,77 @@
-//! Keep the two independent Keccak states in the 32 NEON registers across
-//! all 24 rounds. A register map changes at build time instead of moving
-//! values at run time when pi permutes the lanes.
+//! Overlap three NEON pairs with two independent scalar Keccak
+//! states. All register allocation, pi permutations and scheduling happen
+//! here, leaving a straight-line kernel in the search loop.
 #[path = "src/keccak/constants.rs"]
 mod constants;
 
-use constants::{RHO, pi};
+use constants::{RHO, counter_rotations, pi};
 use std::{env, fmt::Write, fs, path::PathBuf};
 
-struct Kernel {
+struct Kernel<const N: usize> {
     asm: String,
-    // Register numbers of the 25 lanes and seven available temporaries.
     state: [usize; 25],
-    tmp: [usize; 7],
+    tmp: [usize; N],
 }
 
-impl Kernel {
-    fn new() -> Self {
-        Self {
+impl<const N: usize> Kernel<N> {
+    // Within each chi row the first two values are needed until the end.
+    // Write their results to temporaries, then reuse their old registers
+    // as the next two temporaries. Cells 2..4 can be updated in place.
+    fn chi(&mut self) -> [[usize; 4]; 25] {
+        let prev = self.state;
+        std::array::from_fn(|i| {
+            let x = i % 5;
+            if x < 2 {
+                std::mem::swap(&mut self.state[i], &mut self.tmp[x]);
+            }
+            let row = i - x;
+            [
+                self.state[i],
+                prev[i],
+                prev[row + (x + 1) % 5],
+                prev[row + (x + 2) % 5],
+            ]
+        })
+    }
+}
+
+// A pair uses 25 vectors for the state, six for theta and v31 for iota.
+impl Kernel<7> {
+    fn pair(index: usize) -> String {
+        let mut k = Self {
             asm: String::new(),
             state: std::array::from_fn(|i| i),
             tmp: std::array::from_fn(|i| 25 + i),
-        }
-    }
-
-    fn start(&mut self) {
-        // Load the prepared constant for each lane. The two candidate
-        // counters are already in v31, byte-swapped and shifted into place.
+        };
+        writeln!(k.asm, "ldr q31, [x28, #({{input}} + {})]", 16 * index).unwrap();
         for i in (0..24).step_by(2) {
-            writeln!(self.asm, "ldp q{i}, q{}, [{{base}}, #{}]", i + 1, 16 * i).unwrap();
+            writeln!(k.asm, "ldp q{i}, q{}, [x28, #{}]", i + 1, 16 * i).unwrap();
         }
-        writeln!(self.asm, "ldr q24, [{{base}}, #384]").unwrap();
-        for (i, r) in RHO.into_iter().enumerate() {
-            if i % 5 == 0 || i % 5 == 2 || i == 6 {
-                let k = pi(i);
-                let rot = 64 - r - u32::from(i % 5 == 0);
-                writeln!(self.asm, "xar v{k}.2d, v{k}.2d, v31.2d, #{rot}").unwrap();
+        writeln!(k.asm, "ldr q24, [x28, #384]").unwrap();
+        for (j, r) in counter_rotations() {
+            writeln!(k.asm, "xar v{j}.2d, v{j}.2d, v31.2d, #{}", 64 - r).unwrap();
+        }
+        for round in 0..constants::RC.len() - 1 {
+            writeln!(k.asm, "ldr q31, [x28, #({{rc}} + {})]", 16 * round).unwrap();
+            for [out, x, y, z] in k.chi() {
+                writeln!(k.asm, "bcax v{out}.16b, v{x}.16b, v{z}.16b, v{y}.16b").unwrap();
             }
+            let first = k.state[0];
+            writeln!(k.asm, "eor v{first}.16b, v{first}.16b, v31.16b").unwrap();
+            k.rho_pi(round == constants::RC.len() - 2);
         }
-        self.chi(0);
-    }
-
-    fn chi(&mut self, round: usize) {
-        // Two scratch registers let us overwrite cells 2..4 just after
-        // their last use. The old cells 0 and 1 become the next scratch.
-        writeln!(self.asm, "ldr q31, [{{rc}}, #{}]", 16 * round).unwrap();
-        for start in (0..25).step_by(5) {
-            let [a, b, c, d, e]: [usize; 5] = self.state[start..start + 5].try_into().unwrap();
-            self.state[start] = self.tmp[0];
-            self.state[start + 1] = self.tmp[1];
-            for (out, x, y, z) in [
-                (self.tmp[0], a, b, c),
-                (self.tmp[1], b, c, d),
-                (c, c, d, e),
-                (d, d, e, a),
-                (e, e, a, b),
-            ] {
-                writeln!(self.asm, "bcax v{out}.16b, v{x}.16b, v{z}.16b, v{y}.16b").unwrap();
-            }
-            self.tmp[0] = a;
-            self.tmp[1] = b;
+        // Only lanes 1..3 survive address truncation. Iota affects lane 0.
+        for i in 1..=3 {
+            let [a, b, c] = [i, i + 1, (i + 2) % 5].map(|j| k.state[j]);
+            writeln!(k.asm, "bcax v29.16b, v{a}.16b, v{c}.16b, v{b}.16b").unwrap();
+            writeln!(
+                k.asm,
+                "str q29, [x28, #({{output}} + {})]",
+                48 * index + 16 * (i - 1)
+            )
+            .unwrap();
         }
-        let first = self.state[0];
-        writeln!(self.asm, "eor v{first}.16b, v{first}.16b, v31.16b").unwrap();
+        k.asm
     }
 
     fn theta(&mut self) -> [usize; 5] {
@@ -99,25 +109,111 @@ impl Kernel {
             self.state[pi(i)] = k;
         }
     }
+}
 
-    fn finish(mut self) -> String {
-        self.start();
-        for i in 1..constants::RC.len() - 1 {
-            self.rho_pi(false);
-            self.chi(i);
+// x28 points at the block. Leave the platform register x18 and the frame
+// pointer x29 alone. x19 may be LLVM's base pointer, so save and restore
+// it within the assembly. x30 is an explicit clobber.
+impl Kernel<3> {
+    fn scalar(slot: usize) -> String {
+        let mut k = Self {
+            asm: String::new(),
+            state: std::array::from_fn(|i| if i < 18 { i } else { i + 1 }),
+            tmp: [26, 27, 30],
+        };
+        writeln!(k.asm, "str x19, [x28, #({{scratch}} + 16)]").unwrap();
+        writeln!(k.asm, "ldr x26, [x28, #({{input}} + {})]", 8 * slot).unwrap();
+        for (i, reg) in k.state.into_iter().enumerate() {
+            writeln!(k.asm, "ldr x{reg}, [x28, #{}]", 16 * i).unwrap();
         }
-        self.rho_pi(true);
-        // Only lanes 1..3 are needed, and iota touches lane 0 only.
+        for (j, r) in counter_rotations() {
+            let reg = k.state[j];
+            writeln!(k.asm, "eor x{reg}, x{reg}, x26").unwrap();
+            k.rotate(reg, r);
+        }
+        for round in 0..constants::RC.len() - 1 {
+            for [out, x, y, z] in k.chi() {
+                writeln!(k.asm, "bic x30, x{z}, x{y}").unwrap();
+                writeln!(k.asm, "eor x{out}, x{x}, x30").unwrap();
+            }
+            let first = k.state[0];
+            writeln!(k.asm, "ldr x30, [x28, #({{rc}} + {})]", 16 * round).unwrap();
+            writeln!(k.asm, "eor x{first}, x{first}, x30").unwrap();
+            k.scalar_round(round == constants::RC.len() - 2);
+        }
         for i in 1..=3 {
-            let [a, b, c] = [i, i + 1, (i + 2) % 5].map(|j| self.state[j]);
+            let [a, b, c] = [i, i + 1, (i + 2) % 5].map(|j| k.state[j]);
+            writeln!(k.asm, "bic x30, x{c}, x{b}").unwrap();
+            writeln!(k.asm, "eor x30, x{a}, x30").unwrap();
             writeln!(
-                self.asm,
-                "bcax v{}.16b, v{a}.16b, v{c}.16b, v{b}.16b",
-                28 + i
+                k.asm,
+                "str x30, [x28, #({{output}} + {})]",
+                48 * (slot / 2) + 16 * (i - 1) + 8 * (slot % 2)
             )
             .unwrap();
         }
-        self.asm
+        writeln!(k.asm, "ldr x19, [x28, #({{scratch}} + 16)]").unwrap();
+        k.asm
+    }
+
+    fn rotate(&mut self, reg: usize, r: u32) {
+        if r != 0 {
+            writeln!(self.asm, "ror x{reg}, x{reg}, #{}", 64 - r).unwrap();
+        }
+    }
+
+    fn parity(&mut self, x: usize) {
+        let dst = self.tmp[x % 3];
+        let mut left = self.state[x];
+        for i in (x + 5..25).step_by(5) {
+            let right = self.state[i];
+            writeln!(self.asm, "eor x{dst}, x{left}, x{right}").unwrap();
+            left = dst;
+        }
+    }
+
+    fn scalar_round(&mut self, last: bool) {
+        // Three registers hold a sliding window of column parities.
+        // Process columns 1,2,3,4,0. Save C0 and C1 to close the ring.
+        for x in 0..3 {
+            self.parity(x);
+        }
+        for x in 0..2 {
+            writeln!(
+                self.asm,
+                "str x{}, [x28, #({{scratch}} + {})]",
+                self.tmp[x],
+                8 * x
+            )
+            .unwrap();
+        }
+        for x in 1..=5 {
+            let l = self.tmp[(x - 1) % 3];
+            let r = self.tmp[(x + 1) % 3];
+            match x {
+                1 => (),
+                2 | 3 => self.parity(x + 1),
+                _ => writeln!(
+                    self.asm,
+                    "ldr x{r}, [x28, #({{scratch}} + {})]",
+                    8 * (x - 4)
+                )
+                .unwrap(),
+            }
+            writeln!(self.asm, "eor x{l}, x{l}, x{r}, ror #63").unwrap();
+            for i in (x % 5..25).step_by(5) {
+                if !last || pi(i) < 5 {
+                    let reg = self.state[i];
+                    writeln!(self.asm, "eor x{reg}, x{reg}, x{l}").unwrap();
+                }
+            }
+        }
+        for (i, reg) in self.state.into_iter().enumerate() {
+            if !last || pi(i) < 5 {
+                self.rotate(reg, RHO[i]);
+                self.state[pi(i)] = reg;
+            }
+        }
     }
 }
 
@@ -125,5 +221,19 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/keccak/constants.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    fs::write(out.join("pair.s"), Kernel::new().finish()).unwrap();
+    let paired = Kernel::pair(0) + &Kernel::pair(1) + &Kernel::pair(2);
+    let scalar = Kernel::scalar(6) + &Kernel::scalar(7);
+    let v: Vec<_> = paired.lines().collect();
+    let s: Vec<_> = scalar.lines().collect();
+    // Keep the integer and vector pipelines busy together. Scale by the
+    // instruction counts so both streams finish at about the same time.
+    let mut asm = String::new();
+    for i in (0..v.len()).step_by(8) {
+        let end = (i + 8).min(v.len());
+        let chunk = &s[i * s.len() / v.len()..end * s.len() / v.len()];
+        for line in v[i..end].iter().chain(chunk) {
+            writeln!(asm, "{line}").unwrap();
+        }
+    }
+    fs::write(out.join("eight.s"), asm).unwrap();
 }

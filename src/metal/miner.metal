@@ -2,7 +2,7 @@
 using namespace metal;
 
 // A 64-bit lane is split into even bits (x) and odd bits (y). An odd
-// rotation swaps halves. Both halves can use native 32-bit rotates.
+// rotation swaps the two planes before rotating them separately.
 typedef uint2 Lane;
 struct Params {
     Lane base[25];
@@ -12,10 +12,17 @@ struct Params {
 
 constant Lane rc[24] = { /* ROUND_CONSTANTS */ };
 
+// Duplicate the plane, then take a 32-bit window at the desired offset.
+// On the M1 Pro this runs faster than rotate(x, n) in the round loop.
+// The shift count is in 1..32, including the case of no rotation.
+inline uint rol32(uint x, uint n) {
+    return uint(as_type<ulong>(uint2(x)) >> (32u - n));
+}
+
 template<uint n>
 inline Lane rol(Lane a) {
-    if (n & 1u) return rotate(a.yx, Lane((n + 1u) >> 1, n >> 1));
-    return rotate(a, Lane(n >> 1));
+    Lane t = (n & 1u) ? a.yx : a;
+    return Lane(rol32(t.x, (n + 1u) >> 1), rol32(t.y, n >> 1));
 }
 
 inline Lane interleave(uint counter) {
@@ -31,8 +38,16 @@ inline Lane interleave(uint counter) {
 
 // One nibble after ORing a lane's two halves represents one address byte.
 // Leave exactly the top bit of each zero nibble set. No borrow between nibbles.
-inline uint zero_bytes(uint v) {
+template<typename T>
+inline T zero_bytes(T v) {
     return ~(((v & 0x77777777u) + 0x77777777u) | v | 0x77777777u);
+}
+
+// Align a later byte with each possible start, carrying nibbles
+// from the next Keccak lane into the high end of the previous one.
+template<uint bytes>
+inline uint3 ahead(uint3 v) {
+    return (v >> (4u*bytes)) | (uint3(v.yz,0u) << (32u-4u*bytes));
 }
 
 kernel void search(constant Params &p [[buffer(0)]],
@@ -43,7 +58,7 @@ kernel void search(constant Params &p [[buffer(0)]],
     /* FIRST_ROUND */
     a0 ^= rc[0];
 
-    #pragma clang loop unroll_count(2)
+    #pragma clang loop unroll_count(3)
     for (uint round = 1; round < 23; ++round) {
         /* THETA */
         /* RHO_PI_CHI */
