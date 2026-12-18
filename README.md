@@ -6,7 +6,7 @@ Halite runs locally on macOS. On Apple Silicon the default search runs ARM CPU w
 
 ## Start here
 
-Run these commands in this directory with a native Rust toolchain (Rust 1.96 or newer). Metal compiles the shader at runtime. Foundry is optional for mining.
+Run these commands from the repository root with a native Rust toolchain (Rust 1.96 or newer). Metal compiles the shader at runtime. Foundry is optional for mining.
 
 ```sh
 cargo build --release --locked
@@ -88,7 +88,7 @@ Ranked JSON results include `zero_run_digits` in both modes. The `score` field h
 
 ### How long should a search take?
 
-At 350 million salts/s, here are approximate **mean** search times assuming independent, uniformly distributed addresses. There is still about a 37% chance of no match after one mean search time. These estimates exclude startup and batch completion.
+Estimated **mean** search times at 350 million salts/s assume independent, uniformly distributed addresses. There is still about a 37% chance of no match after one mean search time. These estimates exclude startup and batch completion.
 
 | Goal | Expected salts | Mean time |
 | --- | ---: | ---: |
@@ -154,18 +154,31 @@ The miner searches a 24-byte prefix followed by an unsigned big-endian 64-bit co
 
 On Apple Silicon the CPU implementation uses paired NEON states and the ARM SHA-3 instructions to evaluate Ethereum Keccak. The GPU uses separate 32-bit planes for even and odd lane bits. Both precompute the constant part of the first round and calculate only the required output lanes in the last round.
 
-### First measurements on this Mac
+### Benchmarked on Apple M1 Pro
 
-Apple M1 Pro, 10 CPU cores, 16 GPU cores, native arm64 release build with Rust 1.96.0. Sequential runs on AC power with the default benchmark input, 10 workers when CPU mining is enabled and 4,194,304 salts per Metal batch.
+| Configuration | Specification |
+| --- | --- |
+| Processor | Apple M1 Pro |
+| CPU | 10 cores |
+| GPU | 16 cores |
+| Toolchain | Rust 1.96.0 |
+| Build | Native arm64, release |
+| CPU workers | 10 when CPU mining is enabled |
+| Metal batch size | 4,194,304 salts |
+| Power source | AC |
 
-| Search | Backend | Active run | Million salts/s |
+Benchmarks ran sequentially using the default benchmark input.
+
+| Search | Backend | Duration | Million salts/s |
 | --- | --- | ---: | ---: |
 | Most zeros | CPU | 30 s | 107.58 |
 | Most zeros | Metal | 30 s | 296.48 |
-| Most zeros | Both | 30 s | 368.33 |
+| Most zeros | Both | 30 s | **368.33** |
 | Contains deadbeef | Both | 20 s | 366.12 |
 
-The 30-second combined run completed 11,058,675,712 salts, with 99.28 million/s from CPU and 269.05 million/s from Metal. The devices share power and cooling capacity. An earlier build averaged 353.58 million/s in a five-minute combined run while other development work was in progress. These are local measurements and will vary with power, temperature and background load.
+The combined backend processed 11.06 billion salts in 30 seconds, averaging 99.28 million salts/s on the CPU and 269.05 million salts/s on the GPU.
+
+The CPU and GPU share power and cooling capacity. Throughput varies with temperature, power and background load.
 
 ### Verification
 
