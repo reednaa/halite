@@ -21,6 +21,12 @@ pub enum Mode {
     Both,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum CurveStyle {
+    Braille,
+    Blended,
+}
+
 #[derive(Debug, Parser)]
 #[command(name="halite",arg_required_else_help=true,version,about="Mine EVM CREATE2 addresses on Apple Silicon",long_about=None,
 after_help="Examples
@@ -96,6 +102,10 @@ pub struct Cli {
     #[arg(long,visible_alias="bench",help_heading="Performance",conflicts_with_all=["resume","checkpoint"])]
     pub benchmark: bool,
 
+    /// Preview the interactive dashboard with synthetic data and no mining.
+    #[arg(long,help_heading="Output",conflicts_with_all=["benchmark","resume","checkpoint","output","salt","json","no_tui","input"])]
+    pub mock: bool,
+
     /// Append verified record improvements to a JSON Lines file.
     #[arg(short = 'o', long, value_name = "FILE", help_heading = "Output")]
     pub output: Option<PathBuf>,
@@ -111,6 +121,9 @@ pub struct Cli {
     #[arg(long,value_name="FILE",help_heading="Output",
         conflicts_with_all=["input","deployer","prefix","postfix","contains","most_zeros","most_leading_zeros","start","salt_prefix"])]
     pub resume: Option<PathBuf>,
+    /// Dashboard wait curve style. Blended uses true color and falls back to Braille with NO_COLOR.
+    #[arg(long, value_enum, default_value = "braille", help_heading = "Output")]
+    pub curve_style: CurveStyle,
     /// Disable the interactive display.
     #[arg(long, help_heading = "Output")]
     pub no_tui: bool,
@@ -295,5 +308,33 @@ impl Cli {
             benchmark: self.benchmark,
             incumbent: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mock_option() {
+        assert!(
+            Cli::try_parse_from(["halite", "--mock", "--curve-style", "blended"])
+                .unwrap()
+                .mock
+        );
+        for flag in ["--output", "--checkpoint", "--resume", "--init-code"] {
+            assert!(Cli::try_parse_from(["halite", "--mock", flag, "file"]).is_err());
+        }
+    }
+
+    #[test]
+    fn curve_style_option() {
+        let default = Cli::try_parse_from(["halite", "--init-code", "00"]).unwrap();
+        assert_eq!(default.curve_style, CurveStyle::Braille);
+        let blended =
+            Cli::try_parse_from(["halite", "--resume", "run.json", "--curve-style", "blended"])
+                .unwrap();
+        assert_eq!(blended.curve_style, CurveStyle::Blended);
+        assert!(Cli::try_parse_from(["halite", "--curve-style", "unknown"]).is_err());
     }
 }

@@ -1,4 +1,4 @@
-use super::{Frame, Plan, Progress, View, frame::Ink::*, stats};
+use super::{CurveStyle, Frame, Plan, Progress, View, frame::Ink::*, stats};
 
 // Exact geometric survival, including common patterns and very rare tails.
 fn log_survival(p: f64, n: u128) -> f64 {
@@ -49,6 +49,16 @@ fn quantile(p: f64, q: f64) -> f64 {
 }
 
 impl View {
+    pub(super) fn rank_probability(&self, plan: &Plan, hit: &super::Record) -> f64 {
+        self.zeros.as_ref().map_or_else(
+            || {
+                let prefix = plan.goal.ranked_prefix().unwrap_or_default().len();
+                16f64.powi(-((prefix + plan.goal.zero_run(&hit.address) as usize) as i32))
+            },
+            |r| r.tail(hit.rank.score()),
+        )
+    }
+
     // Return the first free row for recent records.
     pub(super) fn distribution(
         &self,
@@ -76,10 +86,7 @@ impl View {
             && plan.goal.is_ranked()
             && total > 0
         {
-            let equal_or_better = self
-                .zeros
-                .as_ref()
-                .map_or_else(|| milestone(best.unwrap()), |r| r.tail(hit.rank.score()));
+            let equal_or_better = self.rank_probability(plan, &hit);
             let weaker = log_survival(equal_or_better, total).exp();
             f.put(
                 13,
@@ -87,6 +94,9 @@ impl View {
                 Gold,
                 &format!("Beats {} of runs at this work", percent(weaker)),
             );
+        }
+        if self.progression && plan.goal.is_ranked() {
+            return self.progression(f, plan, p);
         }
         let (title, chance, n) = if let Some(prob) = self.chance {
             ("Match", prob, total)
@@ -180,12 +190,23 @@ impl View {
                 f.right(y, color, &percent(odds));
             }
         }
-        curve(
-            f,
-            width,
-            rows - usize::from(!plan.goal.is_ranked() && rows >= 4),
-            work,
-        );
+        let curve_rows = rows - usize::from(!plan.goal.is_ranked() && rows >= 4);
+        curve(f, width, curve_rows, work, self.curve_style);
+        if self.cdf {
+            f.right(12, Gold, "CDF 0–100%");
+            let values: Vec<_> = (0..2 * width)
+                .map(|i| {
+                    let t = 5. * i as f64 / (2 * width - 1) as f64;
+                    let trials = (t / chance).floor();
+                    if trials == 0. {
+                        0.
+                    } else {
+                        -(trials * (-chance).ln_1p()).exp_m1()
+                    }
+                })
+                .collect();
+            super::charts::line(f, 0, 14, (curve_rows - 2).max(1), Gold, &values);
+        }
         if !plan.goal.is_ranked() && rows >= 4 {
             let mut line = String::new();
             for q in [50, 90, 99] {
@@ -199,33 +220,57 @@ impl View {
 }
 
 // Density in units of mean work. Pin long waits to the right edge.
-fn curve(f: &mut Frame, width: usize, rows: usize, work: f64) {
-    let height = rows.saturating_sub(2);
+fn curve(f: &mut Frame, width: usize, rows: usize, work: f64, style: CurveStyle) {
+    let height = rows.saturating_sub(2).max(1);
     let scale = (width - 1) as f64 / 5.;
     let marker = (work.min(5.) * scale).round() as usize;
     let axis = 14 + height;
     for x in 0..width {
-        let t = x as f64 / scale;
-        let level = ((-t).exp() * height as f64 * 8.).ceil() as usize;
-        for i in 0..level.div_ceil(8) {
-            let block = if x >= marker && level - 8 * i >= 8 {
-                '░'
-            } else {
-                char::from_u32(0x2580 + (level - 8 * i).min(8) as u32).unwrap()
-            };
-            f.put(
-                x,
-                axis - 1 - i,
-                if x < marker { Mint } else { Muted },
-                block.encode_utf8(&mut [0; 4]),
-            );
+        let ink = if x < marker { Mint } else { Muted };
+        match style {
+            CurveStyle::Braille => {
+                // Sample both dot columns of each 2×4 Braille cell, filling from the bottom.
+                let [left, right] = [-0.25, 0.25].map(|offset| {
+                    let t = (x as f64 + offset) / scale;
+                    ((-t).exp() * (height * 4) as f64).round_ties_even() as usize
+                });
+                for i in 0..left.div_ceil(4).min(height) {
+                    let dots = |level: usize| level.saturating_sub(4 * i).min(4);
+                    let left_mask = [0, 0x40, 0x44, 0x46, 0x47][dots(left)];
+                    let right_mask = [0, 0x80, 0xa0, 0xb0, 0xb8][dots(right)];
+                    let block = char::from_u32(0x2800 | left_mask | right_mask).unwrap();
+                    f.put(x, axis - 1 - i, ink, block.encode_utf8(&mut [0; 4]));
+                }
+            }
+            CurveStyle::Blended => {
+                // Average the density over the cell width for each half-block.
+                let samples: [f64; 32] = std::array::from_fn(|i| {
+                    let offset = (i as f64 + 0.5) / 32. - 0.5;
+                    2. * height as f64 * (-(x as f64 + offset) / scale).exp()
+                });
+                for i in 0..height {
+                    if samples[0] <= (2 * i) as f64 {
+                        break;
+                    }
+                    let coverage = |half: usize| {
+                        samples
+                            .iter()
+                            .map(|h| (h - half as f64).clamp(0., 1.))
+                            .sum::<f64>()
+                            / 32.
+                    };
+                    f.blended(x, axis - 1 - i, ink, coverage(2 * i), coverage(2 * i + 1));
+                }
+            }
         }
         f.put(x, axis, Rule, "─");
     }
     for (t, label) in [(1., "mean"), (10f64.ln(), "90%"), (100f64.ln(), "99%")] {
         let x = (t * scale).round() as usize;
         f.put(x, axis, Gold, "┬");
-        f.put(x - 1, axis + 1, Gold, label);
+        if rows > 2 {
+            f.put(x - 1, axis + 1, Gold, label);
+        }
     }
     f.put(marker, axis, Text, if work > 5. { "▶" } else { "▲" });
 }
@@ -233,6 +278,26 @@ fn curve(f: &mut Frame, width: usize, rows: usize, work: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curve_samples_both_braille_columns() {
+        let mut frame = Frame::new(84, 23);
+        curve(&mut frame, 84, 9, 0.39, CurveStyle::Braille);
+        let plain = frame.plain();
+        assert_eq!(plain.lines().nth(14).unwrap().trim_end(), "⣿⣦⡀");
+        assert!(plain.lines().nth(20).unwrap().trim_end().ends_with("⣀⡀"));
+        assert_eq!(plain.lines().nth(21).unwrap().chars().nth(6), Some('▲'));
+    }
+
+    #[test]
+    fn blended_curve_preserves_axis_and_tail() {
+        let mut frame = Frame::new(84, 23);
+        curve(&mut frame, 84, 9, 0.39, CurveStyle::Blended);
+        let plain = frame.plain();
+        assert_eq!(plain.lines().nth(20).unwrap(), "▄".repeat(84));
+        assert_eq!(plain.lines().nth(21).unwrap().chars().nth(6), Some('▲'));
+        assert!(plain.lines().nth(22).unwrap().contains("99%"));
+    }
 
     #[test]
     fn geometric_waits() {

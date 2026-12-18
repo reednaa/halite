@@ -1,8 +1,11 @@
+mod charts;
 mod distribution;
 mod frame;
+pub(super) mod mock;
 mod stats;
 
 use super::{
+    args::CurveStyle,
     checkpoint::Plan,
     output::{device, elapsed, grouped, rank_line, rate, speed, thermal, threads},
 };
@@ -61,6 +64,11 @@ pub struct Dashboard {
 }
 
 struct View {
+    mock: bool,
+    cdf: bool,
+    progression: bool,
+    flash: Option<(Instant, frame::Ink)>,
+    curve_style: CurveStyle,
     stats: Stats,
     records: VecDeque<(Duration, Record)>,
     cpu: usize,
@@ -71,7 +79,11 @@ struct View {
 }
 
 impl Dashboard {
-    pub fn open(plan: &Plan, miner: &Miner) -> Result<Option<Self>> {
+    pub fn open(plan: &Plan, miner: &Miner, curve_style: CurveStyle) -> Result<Option<Self>> {
+        Self::enter(plan, curve_style, Some(miner))
+    }
+
+    fn enter(plan: &Plan, curve_style: CurveStyle, miner: Option<&Miner>) -> Result<Option<Self>> {
         if !io::stdin().is_terminal()
             || !io::stderr().is_terminal()
             || !io::stdout().is_terminal()
@@ -81,19 +93,32 @@ impl Dashboard {
         }
         let chance = plan.goal.probability();
         let zeros = odds::ZeroOdds::for_goal(&plan.goal);
+        let color = std::env::var_os("NO_COLOR").is_none();
         let screen = Screen::enter()?;
         Ok(Some(Self {
             _screen: screen,
             prev: Frame::default(),
             size: (0, 0),
-            color: std::env::var_os("NO_COLOR").is_none(),
+            color,
             last: None,
             message: None,
             view: View {
+                mock: miner.is_none(),
+                cdf: false,
+                progression: false,
+                flash: None,
+                curve_style: if color {
+                    curve_style
+                } else {
+                    CurveStyle::Braille
+                },
                 stats: Stats::default(),
                 records: VecDeque::new(),
-                cpu: miner.threads(),
-                gpu: miner.gpu_name().unwrap_or_else(|| "off".into()),
+                cpu: miner.map_or(10, Miner::threads),
+                gpu: miner.map_or_else(
+                    || "Simulated".into(),
+                    |m| m.gpu_name().unwrap_or_else(|| "off".into()),
+                ),
                 chance,
                 zeros,
                 record_start: 0,
@@ -108,13 +133,8 @@ impl Dashboard {
         if ev == Event::Record
             && let Some(hit) = p.best
         {
-            if self.view.records.front().is_none_or(|(_, prev)| {
-                plan.goal.score(&hit.address) > plan.goal.score(&prev.address)
-            }) {
-                self.view.record_start = p.total();
-            }
-            self.view.records.push_front((p.elapsed, hit));
-            self.view.records.truncate(32);
+            self.view.record(plan, p, hit);
+            self.last = None;
         }
         let mut action = Action::Continue;
         while event::poll(Duration::ZERO)? {
@@ -133,7 +153,16 @@ impl Dashboard {
                         };
                         self.last = None;
                     }
-                    KeyCode::Char(c @ ('s' | 'a')) => {
+                    KeyCode::Char('c' | 'C') => {
+                        self.view.cdf = self.view.progression || !self.view.cdf;
+                        self.view.progression = false;
+                        self.last = None;
+                    }
+                    KeyCode::Char('r' | 'R') if plan.goal.is_ranked() => {
+                        self.view.progression = !self.view.progression;
+                        self.last = None;
+                    }
+                    KeyCode::Char(c @ ('s' | 'a')) if !self.view.mock => {
                         let msg = if let Some(hit) = p.best {
                             let (name, value) = if c == 's' {
                                 (
@@ -164,9 +193,22 @@ impl Dashboard {
         if action == Action::TogglePause {
             return Ok(action);
         }
+        let interval = if self.view.flash.is_some() {
+            if self
+                .view
+                .flash
+                .is_some_and(|(t, _)| t.elapsed() >= Duration::from_millis(400))
+            {
+                self.view.flash = None;
+                self.last = None;
+            }
+            40
+        } else {
+            210
+        };
         if self
             .last
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(210))
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(interval))
         {
             return Ok(action);
         }
@@ -224,21 +266,52 @@ fn copy(_: &str) -> bool {
     false
 }
 
-fn address(frame: &mut Frame, x: usize, y: usize, plan: &Plan, a: &Address) {
+fn address(
+    frame: &mut Frame,
+    x: usize,
+    y: usize,
+    plan: &Plan,
+    a: &Address,
+    flash: Option<(Instant, frame::Ink)>,
+) {
     let text = checksum(a);
     frame.put(x, y, Muted, "0x");
     let bright = plan.goal.highlights(a);
+    let tint =
+        flash.map(|(t, accent)| (accent, (1. - t.elapsed().as_secs_f64() / 0.4).clamp(0., 1.)));
     for (i, &mark) in bright.iter().enumerate() {
         frame.put(
             x + 2 + i,
             y,
-            if mark { Mint } else { Text },
+            tint.map_or(if mark { Mint } else { Text }, |(accent, strength)| {
+                if mark {
+                    Mint
+                } else {
+                    Text.flash(accent, strength)
+                }
+            }),
             &text[i + 2..i + 3],
         );
     }
 }
 
 impl View {
+    fn record(&mut self, plan: &Plan, p: &Progress, hit: Record) {
+        let previous = self.records.front().map(|(_, r)| r);
+        if previous
+            .is_none_or(|prev| plan.goal.score(&hit.address) > plan.goal.score(&prev.address))
+        {
+            self.record_start = p.total();
+        }
+        let milestone =
+            !plan.goal.is_leading() && hit.rank.total > previous.map_or(0, |r| r.rank.total);
+        if hit.device != halite::engine::Device::Checkpoint {
+            self.flash = Some((Instant::now(), if milestone { Gold } else { Mint }));
+        }
+        self.records.push_front((p.elapsed, hit));
+        self.records.truncate(32);
+    }
+
     fn draw(&self, f: &mut Frame, plan: &Plan, p: &Progress) {
         let w = f.width();
         let h = f.height();
@@ -248,7 +321,9 @@ impl View {
             (self.stats.cpu, self.stats.gpu)
         };
         let now = cpu_rate + gpu_rate;
-        let status = if p.paused {
+        let status = if self.mock {
+            if p.paused { "MOCK PAUSED" } else { "MOCK" }
+        } else if p.paused {
             "PAUSED"
         } else if plan.limits.benchmark {
             "BENCHMARK"
@@ -278,19 +353,14 @@ impl View {
                 &format!("CPU {}   GPU {}", speed(cpu_rate), speed(gpu_rate)),
             );
             if let Some(hit) = p.best {
-                address(f, 0, 5, plan, &hit.address);
+                address(f, 0, 5, plan, &hit.address, self.flash);
                 let salt = format!("0x{}", hex::encode(plan.job.salt(hit.counter)));
                 for (i, part) in salt.as_bytes().chunks(w).enumerate() {
                     f.put(0, 6 + i, Text, std::str::from_utf8(part).unwrap());
                 }
             }
             if h >= 5 {
-                f.put(
-                    0,
-                    h - 1,
-                    Gold,
-                    &format!("q finish   Space {gesture}   s copy salt"),
-                );
+                f.put(0, h - 1, Gold, &format!("q finish   Space {gesture}"));
             }
             return;
         }
@@ -330,7 +400,7 @@ impl View {
         f.put(0, 4, Mint, &speed(now));
         f.put(cpu, 4, Text, &speed(cpu_rate));
         f.put(gpu, 4, Blue, &speed(gpu_rate));
-        f.put(0, 5, Blue, &self.stats.graph(w));
+        self.stats.graphs(f);
         f.put(0, 6, Text, &format!("{} salts", grouped(p.total())));
         f.right(6, Muted, &format!("{} average", speed(rate(p.total(), p))));
         f.rule(7);
@@ -346,9 +416,17 @@ impl View {
             },
         );
         if let Some(hit) = p.best {
-            f.right(8, Mint, &format!("{}  ·  verified", device(hit.device)));
+            f.right(
+                8,
+                Mint,
+                &format!(
+                    "{}  ·  {}",
+                    device(hit.device),
+                    if self.mock { "simulated" } else { "verified" }
+                ),
+            );
             f.put(0, 9, Muted, "ADDRESS");
-            address(f, 10, 9, plan, &hit.address);
+            address(f, 10, 9, plan, &hit.address, self.flash);
             f.put(0, 10, Muted, "SALT");
             f.put(
                 10,
@@ -395,7 +473,7 @@ impl View {
                     let y = history + 1 + i;
                     f.put(0, y, Muted, &elapsed(when.as_secs()));
                     f.put(10, y, Blue, device(hit.device));
-                    address(f, 15, y, plan, &hit.address);
+                    address(f, 15, y, plan, &hit.address, None);
                     let count = if plan.goal.is_leading() {
                         plan.goal.zero_run(&hit.address)
                     } else {
@@ -407,11 +485,26 @@ impl View {
             }
         }
         f.rule(h - 2);
+        let records = if plan.goal.is_ranked() {
+            if self.progression {
+                "  r odds"
+            } else {
+                "  r records"
+            }
+        } else {
+            ""
+        };
+        let copy = if self.mock { "" } else { "  s salt  a address" };
+        let cdf = if self.cdf && !self.progression {
+            "hide CDF"
+        } else {
+            "CDF"
+        };
         f.put(
             0,
             h - 1,
             Muted,
-            &format!("Space {gesture}   ·   s copy salt   ·   a copy address   ·   q finish"),
+            &format!("Space {gesture}  c {cdf}{records}{copy}  q finish"),
         );
     }
 }
@@ -457,6 +550,11 @@ mod tests {
             ..Default::default()
         };
         let mut v = View {
+            mock: false,
+            cdf: false,
+            progression: false,
+            flash: None,
+            curve_style: CurveStyle::Braille,
             stats: Stats::default(),
             records: VecDeque::from([(Duration::from_secs(1), hit)]),
             cpu: 10,
@@ -501,6 +599,40 @@ mod tests {
                     assert!(text.contains(expected), "{expected:?} missing\n{text}");
                 }
             }
+        }
+
+        v.progression = true;
+        let mut f = Frame::new(76, 20);
+        v.draw(&mut f, &plan, &p);
+        let text = f.plain();
+        assert!(text.contains("RECORD RARITY"));
+        assert!(!text.contains("SESSION ODDS"));
+        assert!(text.lines().nth(13).unwrap().contains("⣀⣀"));
+        v.progression = false;
+        v.cdf = true;
+        for style in [CurveStyle::Blended, CurveStyle::Braille] {
+            v.curve_style = style;
+            let mut f = Frame::new(118, 40);
+            v.draw(&mut f, &plan, &p);
+            let text = f.plain();
+            assert!(text.contains("CDF 0–100%"));
+            assert_eq!(text.lines().nth(14).unwrap().chars().nth(83), Some('⠉'));
+        }
+        v.cdf = false;
+
+        v.records.clear();
+        let mut replay = Progress::default();
+        for (total, accent) in [(3, Gold), (3, Mint), (4, Gold)] {
+            let mut address = [0x55; 20];
+            address[..total].fill(0);
+            let record = Record {
+                address,
+                rank: Rank::of(&address),
+                ..hit
+            };
+            replay.best = Some(record);
+            v.record(&plan, &replay, record);
+            assert_eq!(v.flash.unwrap().1, accent);
         }
 
         // A new record resets the improvement curve, but a fixed target

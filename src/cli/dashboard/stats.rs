@@ -7,7 +7,7 @@ pub(super) struct Stats {
     pub cpu: f64,
     pub gpu: f64,
     samples: VecDeque<(Duration, u128, u128)>,
-    history: VecDeque<f64>,
+    history: VecDeque<[f64; 3]>,
     last_bar: Duration,
 }
 
@@ -28,26 +28,46 @@ impl Stats {
         self.samples.push_back((p.elapsed, p.cpu, p.gpu));
         if p.elapsed - self.last_bar >= Duration::from_millis(500) {
             self.last_bar = p.elapsed;
-            self.history.push_back(self.cpu + self.gpu);
+            self.history
+                .push_back([self.cpu + self.gpu, self.cpu, self.gpu]);
             if self.history.len() > 160 {
                 self.history.pop_front();
             }
         }
     }
 
-    pub fn graph(&self, width: usize) -> String {
-        let start = self.history.len().saturating_sub(width);
-        let max = self.history.iter().skip(start).copied().fold(1.0, f64::max);
-        let mut text = "·".repeat(width.saturating_sub(self.history.len()));
-        for &value in self.history.iter().skip(start) {
-            let height = (value / max * 7.).round() as u32;
-            text.push(char::from_u32(0x2581 + height).unwrap());
+    pub fn graphs(&self, f: &mut super::Frame) {
+        let w = f.width();
+        for (i, ink) in [super::Mint, super::Text, super::Blue]
+            .into_iter()
+            .enumerate()
+        {
+            let x = w * i / 3;
+            let width = w * (i + 1) / 3 - x - if i == 2 { 0 } else { 2 };
+            let n = self.history.len().min(2 * width);
+            let mut values: Vec<_> = self
+                .history
+                .iter()
+                .skip(self.history.len() - n)
+                .map(|v| v[i])
+                .collect();
+            let peak = values.iter().copied().fold(0., f64::max);
+            if peak == 0. {
+                continue;
+            }
+            // Independent scales with a minimum 10% range to damp tiny fluctuations.
+            let floor = values.iter().copied().fold(peak * 0.9, f64::min);
+            for v in &mut values {
+                *v = (*v - floor) / (peak - floor);
+            }
+            let padding = width - n.div_ceil(2);
+            f.put(x, 5, super::Rule, &"·".repeat(padding));
+            super::charts::line(f, x + padding, 5, 1, ink, &values);
         }
-        text
     }
 }
 
-fn compact(n: f64) -> String {
+pub(super) fn compact(n: f64) -> String {
     for (scale, unit) in [(1e15, "P"), (1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "k")] {
         if n >= 1e18 {
             return format!("{n:.2e}");

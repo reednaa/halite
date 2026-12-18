@@ -164,11 +164,19 @@ The interactive dashboard opens when stdin, stdout and stderr are terminals. It 
 
 At 80×24 or larger, the dashboard plots the exponential approximation to the wait for a hit. The marker tracks salts searched in units of expected work. After five means it stays at the right edge. The percentage shows how many equivalent runs would have hit by now. Each new salt still has the same chance of success. P50, P90 and P99 are total search times at the current smoothed rate. The mean also estimates the remaining wait at that rate.
 
+Run `halite --mock` to preview the interactive dashboard with a looping 30-second synthetic session. It starts ten seconds in with populated charts. Mock mode skips miner setup, disables copying and writes no results. The example addresses and salts are unrelated.
+
+The three Braille sparklines track combined, CPU and GPU throughput on independent scales. A new record flashes mint for 400 ms, or gold when the zero-byte count increases. Highlighted digits stay mint.
+
+The curve uses Braille dots by default (`--curve-style braille`). Pass `--curve-style blended` for a solid fill with a shaded edge in true-color terminals. Setting `NO_COLOR` switches the curve back to Braille.
+
 For ranked searches the curve tracks a strictly better score and restarts after the batch that improved the record. A fixed `--stop-zeros` target stays in place across improvements. Milestones show the mean wait and the chance of reaching each threshold over all salts tried this session. ◆ marks the current best. “Beats” compares the record with runs of the same session size, excluding ties. Resuming keeps the saved record and starts fresh work counters.
 
 | Key | Action |
 | --- | --- |
 | Space or P | Pause or resume |
+| c | Toggle the gold cumulative probability line (0–100%) over the waiting-time curve |
+| r | Switch between odds and the last 32 ranked records plotted by session time and logarithmic rarity |
 | s | Copy best salt on macOS |
 | a | Copy best address on macOS |
 | q, Esc or Ctrl-C | Finish submitted work and print a summary |
