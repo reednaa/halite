@@ -119,7 +119,7 @@ pub struct Cli {
     pub checkpoint: Option<PathBuf>,
     /// Resume a checkpoint and keep updating it. Limits apply to this session.
     #[arg(long,value_name="FILE",help_heading="Output",
-        conflicts_with_all=["input","deployer","prefix","pattern","mask","value","hook_flags","postfix","contains","most_zeros","most_leading_zeros","start","salt_prefix"])]
+        conflicts_with_all=["input","deployer","prefix","pattern","mask","value","postfix","contains","most_zeros","most_leading_zeros","start","salt_prefix"])]
     pub resume: Option<PathBuf>,
     /// Dashboard wait curve style. Blended uses true color and falls back to Braille with NO_COLOR.
     #[arg(long, value_enum, default_value = "braille", help_heading = "Output")]
@@ -158,10 +158,6 @@ pub struct Target {
     )]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pattern: Vec<String>,
-    /// Require the exact low 14 address bits (decimal or 0x hex).
-    #[arg(long, value_name = "FLAGS", help_heading = "Search")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hook_flags: Option<String>,
     /// 20-byte hexadecimal address mask. Applies to every alternative.
     #[arg(long, requires = "value", value_name = "HEX", help_heading = "Search")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -181,7 +177,7 @@ pub struct Target {
     )]
     pub postfix: Option<String>,
     /// Match a sequence anywhere, including odd nibble offsets.
-    #[arg(short='m',long,value_name="HEX",conflicts_with_all=["prefix","postfix","pattern","mask","value","hook_flags"],help_heading="Search")]
+    #[arg(short='m',long,value_name="HEX",conflicts_with_all=["prefix","postfix","pattern","mask","value"],help_heading="Search")]
     pub contains: Option<String>,
     /// Rank by whole 00 bytes, connected pairs, edge zeros, then leading zeros (default).
     #[arg(long,alias="zeros",conflicts_with_all=["postfix","contains","most_leading_zeros"],help_heading="Search")]
@@ -220,7 +216,6 @@ impl Target {
         let prefix = self.prefix.first().map(String::as_str);
         let custom = self.prefix.len() > 1
             || !self.pattern.is_empty()
-            || self.hook_flags.is_some()
             || self.mask.is_some()
             || self.value.is_some();
         if self.most_zeros || self.most_leading_zeros {
@@ -267,13 +262,6 @@ impl Target {
             (None, None) => AddressMask::default(),
             _ => bail!("provide both --mask and --value"),
         };
-        if let Some(flags) = &self.hook_flags {
-            let flags =
-                counter(flags).map_err(|_| anyhow::anyhow!("expected decimal or 0x hook flags"))?;
-            shared = shared.and(AddressMask::hook(
-                flags.try_into().context("hook flags must fit in 14 bits")?,
-            )?)?;
-        }
         if let Some(postfix) = &self.postfix {
             shared = shared.and(AddressMask::postfix(postfix)?)?;
         }
@@ -482,7 +470,7 @@ mod target_tests {
         assert_eq!(old.goal().unwrap(), Goal::ends(Some("ca"), None).unwrap());
         for args in [
             &["--prefix", "CA", "--prefix", "fe", "--postfix", "00"][..],
-            &["--pattern", "a?b", "--pattern", "f", "--hook-flags", "0xc0"],
+            &["--pattern", "a?b", "--pattern", "f", "--postfix", "ed"],
             &[
                 "--mask",
                 "8000000000000000000000000000000000000000",
@@ -502,8 +490,12 @@ mod target_tests {
         for args in [
             &["--pattern", "???"][..],
             &["--pattern", "a", "--contains", "a"],
-            &["--hook-flags", "0x4000"],
-            &["--hook-flags", "1", "--postfix", "0"],
+            &[
+                "--pattern",
+                "a",
+                "--postfix",
+                "0000000000000000000000000000000000000000",
+            ],
             &["--prefix", "aa", "--prefix", "ab", "--most-zeros"],
             &["--mask", "00"],
             &["--pattern", "a", "--prefix", "a"],

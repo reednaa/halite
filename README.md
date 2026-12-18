@@ -111,7 +111,6 @@ Patterns accept 1–40 hex digits, optional `0x`, any letter case, and odd lengt
 | Starts with dead, skips four digits, then beef | `--pattern 'dead????beef'` |
 | Either prefix with a shared ending | `--prefix cafe --prefix feed --postfix 00` |
 | Either fixed pattern | `--pattern 'c?fe' --pattern 'b??f'` |
-| Uniswap v4 hook permissions and prefix | `--hook-flags 0x00c0 --prefix cafe` |
 | Best zero-byte rank, the default | `--most-zeros` |
 | Best zero-byte rank among addresses starting with b17c01 | `--prefix b17c01 --most-zeros` |
 | Longest zero run immediately after b17c01 | `--prefix b17c01 --most-leading-zeros` |
@@ -128,7 +127,7 @@ Pattern searches stop on a match. In-flight batches finish so an earlier matchin
 
 Repeat either `--prefix` or `--pattern` up to eight times. Each salt is hashed once and any alternative can win. The dashboard accounts for overlaps when computing the probability of a match. Ranking accepts one optional literal prefix. Substring searches run separately.
 
-A postfix, hook flags and a bitmask can apply to all alternatives. The miner rejects conflicting constraints. Hook flags require the lowest 14 bits to equal the supplied number, including any unset flags. Supply decimal or `0x` hex through `0x3fff`. For arbitrary bits, supply two 20-byte hex strings for `address & mask == value`. For example, this search requires the high bit of the first byte and a zero low bit in the last byte.
+A postfix and a bitmask can apply to all alternatives. The miner rejects conflicting constraints. For arbitrary bits, supply two 20-byte hex strings for `address & mask == value`. For example, this search requires the high bit of the first byte and a zero low bit in the last byte.
 
 ```sh
 halite --init-code 00 \

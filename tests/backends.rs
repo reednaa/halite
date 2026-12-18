@@ -74,10 +74,12 @@ fn patterns(text: &str) -> Vec<Goal> {
         }
     }
     goals.push(Goal::contains("ffffffffffffffffffff").unwrap());
-    let flags = u16::from_str_radix(&text[36..], 16).unwrap() & 0x3fff;
+    let bytes = hex::decode(text).unwrap();
+    let mask = [0x81; 20];
+    let bits = AddressMask::new(mask, std::array::from_fn(|i| bytes[i] & mask[i])).unwrap();
     let second = AddressMask::pattern(&format!("{}?{}", &text[..7], &text[8..25]))
         .unwrap()
-        .and(AddressMask::hook(flags).unwrap())
+        .and(bits)
         .unwrap();
     goals.push(
         Goal::any(vec![
@@ -86,7 +88,7 @@ fn patterns(text: &str) -> Vec<Goal> {
         ])
         .unwrap(),
     );
-    goals.push(Goal::any(vec![AddressMask::hook(flags).unwrap()]).unwrap());
+    goals.push(Goal::any(vec![bits]).unwrap());
     goals
 }
 

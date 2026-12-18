@@ -50,15 +50,6 @@ impl AddressMask {
         Ok(out)
     }
 
-    /// Require exactly the low 14 permission bits of a Uniswap v4 hook.
-    pub fn hook(flags: u16) -> Result<Self> {
-        ensure!(flags <= 0x3fff, "hook flags must fit in 14 bits");
-        let mut out = Self::default();
-        out.mask[18..].copy_from_slice(&0x3fffu16.to_be_bytes());
-        out.value[18..].copy_from_slice(&flags.to_be_bytes());
-        Ok(out)
-    }
-
     /// Combine compatible restrictions on the same address.
     pub fn and(self, other: Self) -> Result<Self> {
         self.intersection(other)
@@ -148,25 +139,29 @@ mod tests {
     use crate::Goal;
 
     #[test]
-    fn fixed_patterns_and_hook_bits() {
+    fn fixed_patterns_and_partial_bytes() {
+        let mut mask = [0; 20];
+        let mut value = [0; 20];
+        mask[19] = 0x85;
+        value[19] = 0x81;
         let target = AddressMask::pattern("0Xa?C")
             .unwrap()
-            .and(AddressMask::hook(0xc0).unwrap())
+            .and(AddressMask::new(mask, value).unwrap())
             .unwrap();
         let goal = Goal::any(vec![target]).unwrap();
-        assert_eq!(goal.probability(), Some(2f64.powi(-22)));
+        assert_eq!(goal.probability(), Some(2f64.powi(-11)));
         let mut address = [0; 20];
         address[..2].copy_from_slice(&[0xab, 0xcd]);
-        address[18..].copy_from_slice(&[0xc0, 0xc0]);
+        address[19] = 0xb3;
         assert!(goal.matches(&address));
         assert_eq!(&goal.highlights(&address)[..4], &[true, false, true, false]);
         for bit in 0..16 {
             let mut changed = address;
             changed[19 - bit / 8] ^= 1 << (bit % 8);
-            assert_eq!(goal.matches(&changed), bit >= 14);
+            assert_eq!(goal.matches(&changed), bit != 0 && bit != 2 && bit != 7);
         }
-        assert!(target.and(AddressMask::postfix("0C0").unwrap()).is_ok());
-        assert!(target.and(AddressMask::postfix("1").unwrap()).is_err());
+        assert!(target.and(AddressMask::postfix("0B3").unwrap()).is_ok());
+        assert!(target.and(AddressMask::postfix("0").unwrap()).is_err());
     }
 
     #[test]
@@ -180,7 +175,6 @@ mod tests {
         assert!(Goal::any(vec![]).is_err());
         assert!(Goal::any(vec![AddressMask::default()]).is_err());
         assert!(AddressMask::new([0; 20], [1; 20]).is_err());
-        assert!(AddressMask::hook(0x4000).is_err());
         for text in ["", "0x", "*", "a?g", "🐈", &"?".repeat(41)] {
             assert!(AddressMask::pattern(text).is_err());
         }
