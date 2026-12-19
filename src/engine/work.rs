@@ -1,4 +1,4 @@
-use super::{Action, Limits};
+use super::{Action, Limits, optimise::Tuning};
 use crate::Batch;
 use std::{
     collections::BTreeSet,
@@ -14,6 +14,7 @@ pub(super) struct Work {
 }
 
 struct Cursor {
+    tuning: Tuning,
     next: u128,
     end: u128,
     inflight: BTreeSet<u64>,
@@ -50,13 +51,14 @@ impl Cursor {
 }
 
 impl Work {
-    pub(super) fn new(limits: &Limits, floor: u32) -> Self {
+    pub(super) fn new(limits: &Limits, floor: u32, tuning: Tuning) -> Self {
         let next = u128::from(limits.start);
         let end = limits
             .attempts
             .map_or(1u128 << 64, |count| next + u128::from(count));
         Self {
             cursor: Mutex::new(Cursor {
+                tuning,
                 next,
                 end,
                 inflight: BTreeSet::new(),
@@ -75,19 +77,73 @@ impl Work {
         self.cursor.lock().unwrap().done()
     }
 
-    /// GPU workers drain already-submitted work before waiting on pause.
-    pub(super) fn take(&self, size: u32, wait: bool) -> Option<(Batch, u32)> {
+    pub(super) fn tune(&self, tuning: Tuning) {
         let mut cur = self.cursor.lock().unwrap();
-        // A pause arriving as the deadline expires must not strand workers
-        // waiting for a resume after the search has already finished.
+        cur.tuning = tuning;
+        self.resumed.notify_all();
+    }
+
+    #[cfg(test)]
+    fn take(&self, size: u32, wait: bool) -> Option<(Batch, u32)> {
+        self.request(|_| Some((size, 100)), wait, None)
+            .map(|(b, f, _)| (b, f))
+    }
+
+    pub(super) fn cpu(&self, id: usize, ready: Option<Instant>) -> Option<(Batch, u32, u8)> {
+        self.request(
+            |t| (id < t.workers).then_some((t.cpu_batch, t.cpu_load)),
+            true,
+            ready,
+        )
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn gpu(&self, pending: usize, ready: Option<Instant>) -> Option<(Batch, u32, u8)> {
+        // Drain outstanding commands before blocking for pause or a lower queue limit.
+        self.request(
+            |t| (pending < t.depth).then_some((t.gpu_batch, t.gpu_load)),
+            pending == 0,
+            ready,
+        )
+    }
+
+    fn request(
+        &self,
+        size: impl Fn(Tuning) -> Option<(u32, u8)>,
+        wait: bool,
+        ready: Option<Instant>,
+    ) -> Option<(Batch, u32, u8)> {
+        let mut cur = self.cursor.lock().unwrap();
         while !cur.done() {
-            if cur.paused_at.is_none() {
-                return Some((cur.allocate(size), cur.floor));
+            let delay = ready
+                .map(|t| t.saturating_duration_since(Instant::now()))
+                .unwrap_or_default();
+            if cur.paused_at.is_none()
+                && delay.is_zero()
+                && let Some((n, load)) = size(cur.tuning)
+            {
+                let batch = cur.allocate(n);
+                if cur.next == cur.end {
+                    self.resumed.notify_all();
+                }
+                return Some((batch, cur.floor, load));
             }
             if !wait {
                 return None;
             }
-            cur = self.resumed.wait(cur).unwrap();
+            let timeout = if cur.paused_at.is_some() {
+                None
+            } else {
+                cur.time_limit
+                    .map(|limit| limit.saturating_sub(cur.elapsed()))
+                    .into_iter()
+                    .chain((!delay.is_zero()).then_some(delay))
+                    .min()
+            };
+            cur = match timeout {
+                Some(d) => self.resumed.wait_timeout(cur, d).unwrap().0,
+                None => self.resumed.wait(cur).unwrap(),
+            };
         }
         None
     }
@@ -137,6 +193,52 @@ impl Drop for Shutdown<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const INITIAL: Tuning = Tuning {
+        workers: 1,
+        cpu_batch: 1 << 16,
+        cpu_load: 100,
+        gpu_batch: 16,
+        gpu_load: 100,
+        depth: 4,
+    };
+
+    #[test]
+    fn parked_workers_wake_on_deadline_and_stop() {
+        let work = Work::new(
+            &Limits {
+                duration: Some(Duration::from_millis(5)),
+                ..Default::default()
+            },
+            0,
+            INITIAL,
+        );
+        assert!(work.cpu(1, None).is_none());
+        let work = Work::new(&Limits::default(), 0, INITIAL);
+        std::thread::scope(|scope| {
+            let parked = scope.spawn(|| work.cpu(1, None));
+            work.command(Action::Stop);
+            assert!(parked.join().unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn queue_shrinks_without_skipping_batches() {
+        let work = Work::new(&Limits::default(), 0, INITIAL);
+        let (first, _, _) = work.gpu(0, None).unwrap();
+        let (second, _, _) = work.gpu(1, None).unwrap();
+        work.tune(Tuning {
+            depth: 1,
+            gpu_batch: 8,
+            ..INITIAL
+        });
+        assert!(work.gpu(2, None).is_none());
+        work.complete(second, 0);
+        assert!(work.gpu(1, None).is_none());
+        assert_eq!(work.progress().2, 0);
+        work.complete(first, 0);
+        assert_eq!(work.gpu(0, None).unwrap().0, Batch::new(32, 8));
+    }
+
     #[test]
     fn pause_at_deadline_is_terminal() {
         let work = Work::new(
@@ -145,6 +247,7 @@ mod tests {
                 ..Default::default()
             },
             0,
+            INITIAL,
         );
         let mut cur = work.cursor.lock().unwrap();
         cur.started -= Duration::from_secs(1);
@@ -163,6 +266,7 @@ mod tests {
                     ..Default::default()
                 },
                 7,
+                INITIAL,
             );
             let (a, floor) = work.take(8, true).unwrap();
             assert_eq!(a, Batch::new(start, 3));
@@ -188,6 +292,7 @@ mod tests {
                 ..Default::default()
             },
             0,
+            INITIAL,
         );
         let (batch, _) = work.take(u32::MAX, true).unwrap();
         assert_eq!(batch, Batch::new(u64::MAX, 1));

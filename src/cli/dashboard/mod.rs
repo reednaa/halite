@@ -20,7 +20,10 @@ use crossterm::{
 use frame::{Frame, Ink::*};
 use halite::{
     Address, checksum,
-    engine::{Action, Event, Miner, Progress, Record},
+    engine::{
+        Action, Event, Miner, Progress, Record,
+        optimise::{Command, Phase, Status},
+    },
     odds,
 };
 use stats::Stats;
@@ -61,6 +64,7 @@ pub struct Dashboard {
     theme: Theme,
     last: Option<Instant>,
     view: View,
+    command: Command,
 }
 
 struct Shortcut {
@@ -70,6 +74,8 @@ struct Shortcut {
 }
 
 struct View {
+    tuning: Option<Status>,
+    panel: bool,
     shortcut: Option<Shortcut>,
     mock: bool,
     cdf: bool,
@@ -119,7 +125,10 @@ impl Dashboard {
             color,
             theme,
             last: None,
+            command: Command::Continue,
             view: View {
+                tuning: None,
+                panel: false,
                 mock: miner.is_none(),
                 cdf: false,
                 progression: false,
@@ -156,6 +165,21 @@ impl Dashboard {
         self.last = None;
     }
 
+    pub fn adaptive_update(
+        &mut self,
+        plan: &Plan,
+        ev: Event,
+        p: &Progress,
+        status: Status,
+    ) -> Result<Action> {
+        self.view.tuning = Some(status);
+        self.update(plan, ev, p)
+    }
+
+    pub fn command(&mut self) -> Command {
+        std::mem::take(&mut self.command)
+    }
+
     pub fn update(&mut self, plan: &Plan, ev: Event, p: &Progress) -> Result<Action> {
         if ev == Event::Finished {
             return Ok(Action::Continue);
@@ -182,6 +206,23 @@ impl Dashboard {
                         } else {
                             Action::TogglePause
                         };
+                    }
+                    KeyCode::Char('o') if !self.view.mock => {
+                        self.view.panel = !self.view.panel;
+                        self.last = None;
+                    }
+                    KeyCode::Char(key @ ('O' | 'l' | 'x')) if self.view.tuning.is_some() => {
+                        let phase = self.view.tuning.unwrap().phase;
+                        self.command = match key {
+                            'O' if matches!(phase, Phase::Off | Phase::Locked) => Command::Start {
+                                once: false,
+                                seed: None,
+                            },
+                            'x' if phase != Phase::Off => Command::Reset,
+                            _ if phase != Phase::Off => Command::Lock,
+                            _ => Command::Continue,
+                        };
+                        self.last = None;
                     }
                     KeyCode::Char('c' | 'C') => {
                         self.pressed("c", None);
@@ -336,6 +377,88 @@ impl View {
         self.records.truncate(32);
     }
 
+    fn optimiser_panel(f: &mut Frame, s: Status, now: f64) {
+        f.put(
+            0,
+            2,
+            Primary,
+            &format!(
+                "OPTIMISER   {:?}   {}s",
+                s.phase,
+                s.remaining.as_secs_f64().ceil()
+            ),
+        );
+        f.put(
+            0,
+            3,
+            Muted,
+            "O toggle   l lock best   x reset   o back   q finish",
+        );
+        f.put(0, 5, Muted, "                     Current          Best");
+        for (i, (name, current, best)) in [
+            ("CPU workers", s.current.workers, s.best.workers),
+            (
+                "CPU batch",
+                s.current.cpu_batch as usize,
+                s.best.cpu_batch as usize,
+            ),
+            (
+                "CPU load %",
+                s.current.cpu_load as usize,
+                s.best.cpu_load as usize,
+            ),
+            (
+                "GPU load %",
+                s.current.gpu_load as usize,
+                s.best.gpu_load as usize,
+            ),
+            (
+                "GPU batch",
+                s.current.gpu_batch as usize,
+                s.best.gpu_batch as usize,
+            ),
+            ("In flight", s.current.depth, s.best.depth),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            f.put(
+                0,
+                6 + i,
+                Text,
+                &format!("{name:<18}{current:>10}{best:>14}"),
+            );
+        }
+        f.put(
+            0,
+            13,
+            Primary,
+            &format!("Live {}    Best {}", speed(now), speed(s.best_rate)),
+        );
+        f.put(
+            0,
+            14,
+            Muted,
+            &format!(
+                "Baseline {}    {} accepted / {} trials",
+                speed(s.baseline_rate),
+                s.accepted,
+                s.trials
+            ),
+        );
+        if s.baseline_rate > 0. {
+            f.put(
+                0,
+                16,
+                Muted,
+                &format!(
+                    "Best vs baseline {:+.2}%",
+                    100. * (s.best_rate / s.baseline_rate - 1.)
+                ),
+            );
+        }
+    }
+
     fn draw(&self, f: &mut Frame, plan: &Plan, p: &Progress) {
         let w = f.width();
         let h = f.height();
@@ -359,6 +482,20 @@ impl View {
         f.put(0, 0, Primary, "HALITE");
         if w >= 38 {
             f.right(0, label, &format!("{status}   {time}"));
+        }
+        if let Some(s) = self.tuning {
+            if self.panel {
+                Self::optimiser_panel(f, s, now);
+                return;
+            }
+            if w >= 76 {
+                let text = if s.phase == Phase::Off {
+                    "[o] tune".into()
+                } else {
+                    format!("[o] {:?}", s.phase)
+                };
+                f.put(8, 0, Secondary, &text);
+            }
         }
         let factory = plan.job.factory();
         let mut goal = plan.goal.to_string();
@@ -427,7 +564,15 @@ impl View {
         let cpu = w / 3;
         let gpu = w * 2 / 3;
         f.put(0, 3, Muted, "CURRENT");
-        f.put(cpu, 3, Muted, &format!("CPU · {}", threads(self.cpu)));
+        f.put(
+            cpu,
+            3,
+            Muted,
+            &format!(
+                "CPU · {}",
+                threads(self.tuning.map_or(self.cpu, |s| s.current.workers))
+            ),
+        );
         f.put(gpu, 3, Muted, &format!("GPU · {}", self.gpu));
         f.put(0, 4, Primary, &speed(now));
         f.put(cpu, 4, Text, &speed(cpu_rate));
@@ -629,6 +774,8 @@ mod tests {
             ..Default::default()
         };
         let mut v = View {
+            tuning: None,
+            panel: false,
             mock: false,
             cdf: false,
             progression: false,
@@ -644,6 +791,37 @@ mod tests {
             record_start: 0,
         };
         v.stats.sample(&p);
+        v.panel = true;
+        let config = halite::engine::optimise::Tuning {
+            workers: 8,
+            cpu_batch: 65536,
+            gpu_batch: 1 << 21,
+            depth: 4,
+            cpu_load: 90,
+            gpu_load: 100,
+        };
+        v.tuning = Some(Status {
+            phase: Phase::Testing,
+            current: config,
+            best: config,
+            baseline_rate: 10.,
+            best_rate: 11.,
+            trials: 2,
+            accepted: 1,
+            remaining: Duration::from_secs(7),
+        });
+        let mut panel = Frame::new(76, 18, Default::default());
+        v.draw(&mut panel, &plan, &p);
+        for label in [
+            "OPTIMISER   Testing   7s",
+            "CPU workers",
+            "GPU batch",
+            "1 accepted / 2 trials",
+        ] {
+            assert!(panel.plain().contains(label));
+        }
+        v.panel = false;
+        v.tuning = None;
         for (key, message, expected) in [
             ("c", None, "[c] CDF"),
             ("r", None, "[r] records"),

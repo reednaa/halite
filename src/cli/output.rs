@@ -255,9 +255,36 @@ pub fn verify(factory: Factory, salt: Salt, goal: &Goal, json: bool) -> Result<(
     Ok(())
 }
 
-pub fn summary(plan: &Plan, miner: &Miner, state: &Progress, json: bool) -> Result<()> {
+pub fn configuration(t: halite::engine::optimise::Tuning, gpu: bool) -> String {
+    let mut parts = Vec::new();
+    if t.workers > 0 {
+        parts.push(format!(
+            "{} CPU workers × {} at {}%",
+            t.workers, t.cpu_batch, t.cpu_load
+        ));
+    }
+    if gpu {
+        parts.push(format!(
+            "GPU {} × {} at {}%",
+            t.gpu_batch, t.depth, t.gpu_load
+        ));
+    }
+    parts.join(" · ")
+}
+
+pub fn summary(
+    plan: &Plan,
+    miner: &Miner,
+    state: &Progress,
+    json: bool,
+    tuning: Option<halite::engine::optimise::Status>,
+) -> Result<()> {
     if json {
-        writeln!(std::io::stdout(), "{}", report(plan, miner, state))?;
+        let mut data = report(plan, miner, state);
+        if let Some(s) = tuning {
+            data["optimiser"] = json!(s);
+        }
+        writeln!(std::io::stdout(), "{}", data)?;
         return Ok(());
     }
     let t = state.elapsed.as_secs_f64();
@@ -266,6 +293,20 @@ pub fn summary(plan: &Plan, miner: &Miner, state: &Progress, json: bool) -> Resu
         grouped(state.total()),
         speed(rate(state.total(), state))
     );
+    if let Some(s) = tuning {
+        println!(
+            "Optimiser {:?} · {} trials · {} accepted",
+            s.phase, s.trials, s.accepted
+        );
+        if s.baseline_rate > 0. {
+            println!(
+                "Best      {} · {} (baseline {})",
+                configuration(s.best, miner.gpu_name().is_some()),
+                speed(s.best_rate),
+                speed(s.baseline_rate)
+            );
+        }
+    }
     if miner.threads() > 0 {
         println!(
             "CPU       {} · {} · {} salts",

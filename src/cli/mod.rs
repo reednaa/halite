@@ -3,6 +3,8 @@ mod checkpoint;
 mod dashboard;
 mod factory;
 mod output;
+mod tuning;
+use halite::engine::optimise::{Command, Phase};
 
 use anyhow::{Context, Result, ensure};
 use args::Cli;
@@ -84,7 +86,39 @@ pub fn run() -> Result<()> {
         );
     }
     let mut reported = false;
-    let state = miner.run(plan.limits, |event, state| {
+    let mut cache = None;
+    let mut pending = cli.optimising();
+    let mut final_status: Option<halite::engine::optimise::Status> = None;
+    let mut last_phase = None;
+    let mut cache_error = None;
+    let state = miner.run_adaptive(plan.limits, cli.tuning(), |event, state, status| {
+        let mut command = Command::Continue;
+        if status.phase != Phase::Off {
+            if !cli.json
+                && ui.is_none()
+                && let Some(previous) = final_status
+                && status.trials > previous.trials
+            {
+                let result = if status.accepted > previous.accepted {
+                    "Accepted"
+                } else {
+                    "Reverted"
+                };
+                eprintln!("OPT {result} · best {}", output::speed(status.best_rate));
+            }
+            final_status = Some(*status);
+            if !cli.json && ui.is_none() && last_phase != Some(status.phase) {
+                let t = status.current;
+                eprintln!(
+                    "OPT {:?} · {} · {} accepted / {} trials",
+                    status.phase,
+                    output::configuration(t, miner.gpu_name().is_some()),
+                    status.accepted,
+                    status.trials
+                );
+                last_phase = Some(status.phase);
+            }
+        }
         if ui.is_none()
             && !reported
             && let Some(reason) = miner.fallback()
@@ -125,19 +159,61 @@ pub fn run() -> Result<()> {
         }
         let action = if let Some(ui) = &mut ui {
             ui.refresh_gpu(&miner);
-            ui.update(&plan, event, state)?
+            let action = ui.adaptive_update(&plan, event, state, *status)?;
+            command = ui.command();
+            action
         } else {
             Action::Continue
         };
-        Ok(if stop.load(Ordering::Relaxed) {
-            Action::Stop
-        } else {
-            action
-        })
+        if matches!(command, Command::Start { .. }) {
+            pending = true;
+            command = Command::Continue;
+        }
+        if pending && !miner.gpu_pending() && event != Event::Finished {
+            pending = false;
+            let mut seed = None;
+            if status.phase == Phase::Off {
+                cache = tuning::Cache::new(&cli, &miner, &plan);
+            }
+            if status.phase == Phase::Off
+                && let Some(c) = &cache
+            {
+                if cli.optimise_reset {
+                    cache_error = c.reset().err();
+                } else {
+                    seed = c.load();
+                }
+            }
+            command = Command::Start {
+                once: cli.optimise_once && status.phase == Phase::Off,
+                seed,
+            };
+        } else if matches!(command, Command::Reset)
+            && let Some(c) = &cache
+        {
+            cache_error = c.reset().err();
+        }
+        Ok((
+            if stop.load(Ordering::Relaxed) {
+                Action::Stop
+            } else {
+                action
+            },
+            command,
+        ))
     })?;
     drop(ui);
     if !reported && let Some(reason) = miner.fallback() {
         eprintln!("Metal unavailable, using CPU only ({reason})");
     }
-    output::summary(&plan, &miner, &state, cli.json)
+    if let (Some(c), Some(s)) = (cache, final_status)
+        && s.trials > 0
+        && let Err(e) = c.save(s.best)
+    {
+        cache_error = Some(e);
+    }
+    if let Some(e) = cache_error {
+        eprintln!("Could not update optimiser cache: {e}");
+    }
+    output::summary(&plan, &miner, &state, cli.json, final_status)
 }
