@@ -504,26 +504,36 @@ impl View {
             );
             if bottom > history + 2 {
                 f.put(0, history, Muted, "RECENT RECORDS");
-                f.right(
-                    history,
-                    Muted,
-                    if plan.goal.is_leading() {
-                        "RUN DIGITS"
-                    } else {
-                        "ZERO BYTES"
-                    },
-                );
+                let leading = plan.goal.is_leading();
+                // Leave a space after the address, which ends at column 57.
+                let zeros = if w >= 84 { "ZERO BYTES" } else { "00" };
+                if leading {
+                    f.right(history, Muted, "RUN DIGITS");
+                } else {
+                    f.right(history, Muted, &format!("{zeros} PAIRS ENDS LEAD"));
+                }
                 for (i, (when, hit)) in self.records.iter().take(bottom - history - 2).enumerate() {
                     let y = history + 1 + i;
                     f.put(0, y, Muted, &elapsed(when.as_secs()));
                     f.put(10, y, Secondary, device(hit.device));
                     address(f, 15, y, plan, &hit.address, None);
-                    let count = if plan.goal.is_leading() {
-                        plan.goal.zero_run(&hit.address)
+                    if leading {
+                        f.right(y, Text, &plan.goal.zero_run(&hit.address).to_string());
                     } else {
-                        u32::from(hit.rank.total)
-                    };
-                    f.right(y, Text, &count.to_string());
+                        let rank = hit.rank;
+                        f.right(
+                            y,
+                            Text,
+                            &format!(
+                                "{:>width$} {:>5} {:>4} {:>4}",
+                                rank.total,
+                                rank.pairs,
+                                rank.ends,
+                                rank.leading,
+                                width = zeros.len(),
+                            ),
+                        );
+                    }
                 }
                 f.rule(bottom - 1);
             }
@@ -738,6 +748,35 @@ mod tests {
             replay.best = Some(record);
             v.record(&plan, &replay, record);
             assert_eq!(v.flash.unwrap().1, accent);
+        }
+
+        let mut address = [0x55; 20];
+        address[0] = 0;
+        address[5..8].fill(0);
+        address[19] = 0;
+        v.records.push_front((
+            Duration::ZERO,
+            Record {
+                address,
+                rank: Rank::of(&address),
+                ..hit
+            },
+        ));
+        for (width, label) in [(76, "00"), (84, "ZERO BYTES")] {
+            let mut f = Frame::new(width, 40, Default::default());
+            v.draw(&mut f, &plan, &replay);
+            let screen = f.plain();
+            let mut rows = screen
+                .lines()
+                .skip_while(|line| !line.contains("RECENT RECORDS"));
+            assert!(
+                rows.next()
+                    .unwrap()
+                    .ends_with(&format!("{label} PAIRS ENDS LEAD"))
+            );
+            let row = rows.next().unwrap();
+            assert!(row.contains(&checksum(&address)), "{row}");
+            assert!(row.ends_with("  5     3    2    1"), "{row}");
         }
 
         // A new record resets the improvement curve, but a fixed target
