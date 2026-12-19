@@ -1,5 +1,7 @@
 //! Concurrent, bounded work distribution and result verification.
+pub mod optimise;
 mod work;
+use optimise::{Command, Controller, Options, Status};
 
 #[cfg(target_os = "macos")]
 use crate::metal::Gpu;
@@ -169,7 +171,6 @@ pub struct Miner {
     threads: usize,
     #[cfg(target_os = "macos")]
     gpu: Option<MetalStartup>,
-    #[cfg(target_os = "macos")]
     gpu_batch: u32,
     #[cfg(not(target_os = "macos"))]
     fallback: Option<String>,
@@ -224,7 +225,6 @@ impl Miner {
             fallback,
             #[cfg(target_os = "macos")]
             gpu,
-            #[cfg(target_os = "macos")]
             gpu_batch: settings.gpu_batch,
         })
     }
@@ -331,6 +331,22 @@ impl Miner {
         limits: Limits,
         mut observe: impl FnMut(Event, &Progress) -> Result<Action>,
     ) -> Result<Progress> {
+        self.run_adaptive(limits, Options::default(), |ev, p, _| {
+            Ok((observe(ev, p)?, Command::Continue))
+        })
+    }
+
+    /// Send Start from the observer to enable tuning. Existing run() stays fixed.
+    pub fn run_adaptive(
+        &self,
+        limits: Limits,
+        options: Options,
+        mut observe: impl FnMut(Event, &Progress, &Status) -> Result<(Action, Command)>,
+    ) -> Result<Progress> {
+        for percent in [options.cpu_load, options.gpu_load].into_iter().flatten() {
+            ensure!((1..=100).contains(&percent), "load must be 1..100");
+        }
+        let mut controller = Controller::new(self.threads, self.gpu_batch, options);
         limits.check(&self.goal)?;
         let mut state = Progress {
             best: limits
@@ -344,7 +360,7 @@ impl Miner {
             && hit.rank.total >= n
         {
             state.reason = Some(Reason::Matched);
-            observe(Event::Finished, &state)?;
+            observe(Event::Finished, &state, &controller.status)?;
             return Ok(state);
         }
         #[cfg(target_os = "macos")]
@@ -356,6 +372,7 @@ impl Miner {
         let work = Work::new(
             &limits,
             state.best.map_or(0, |r| self.goal.score(&r.address)),
+            controller.status.current,
         );
         thread::scope(|scope| -> Result<()> {
             let (tx, rx) = mpsc::sync_channel((self.threads + GPU_IN_FLIGHT) * 4);
@@ -364,15 +381,19 @@ impl Miner {
             if let Some(gpu) = &self.gpu {
                 spawn(scope, &tx, "metal".into(), |tx| {
                     if let Some(device) = gpu.ready(Some(&work))? {
-                        gpu_worker(device, &work, tx, self.gpu_batch)?;
+                        gpu_worker(device, &work, tx)?;
                     }
                     Ok(())
                 })?;
             }
+            let allocator = &work;
             for i in 0..self.threads {
-                spawn(scope, &tx, format!("cpu-{i}"), |tx| {
-                    while let Some((batch, floor)) = work.take(1 << 16, true) {
+                spawn(scope, &tx, format!("cpu-{i}"), move |tx| {
+                    let mut ready = None;
+                    while let Some((batch, floor, load)) = allocator.cpu(i, ready) {
+                        let start = (load < 100).then(Instant::now);
                         let candidate = self.cpu.search(batch, floor);
+                        ready = next_dispatch(start, load);
                         if tx
                             .send(Ok(Completion {
                                 batch,
@@ -412,7 +433,21 @@ impl Miner {
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 state.refresh(&work);
-                let action = observe(event, &state)?;
+                let previous = controller.status.current;
+                if event == Event::Tick && state.reason.is_none() {
+                    controller.tick(&state);
+                }
+                let (action, command) = observe(event, &state, &controller.status)?;
+                if !matches!(command, Command::Continue) {
+                    controller.command(
+                        command,
+                        state.elapsed,
+                        self.gpu_name().is_some() || self.gpu_pending(),
+                    );
+                }
+                if previous != controller.status.current {
+                    work.tune(controller.status.current);
+                }
                 if action == Action::Stop {
                     state.reason.get_or_insert(Reason::Stopped);
                 }
@@ -436,7 +471,7 @@ impl Miner {
             } else {
                 Reason::Exhausted
             });
-        observe(Event::Finished, &state)?;
+        observe(Event::Finished, &state, &controller.status)?;
         Ok(state)
     }
 }
@@ -463,21 +498,30 @@ fn spawn<'scope, 'env>(
     Ok(())
 }
 
+// Pace capped workers between batches. Unrestricted workers need no clock reads.
+fn next_dispatch(start: Option<Instant>, load: u8) -> Option<Instant> {
+    start.map(|start| start + start.elapsed().mul_f64(100. / f64::from(load)))
+}
+
 #[cfg(target_os = "macos")]
-fn gpu_worker(gpu: &Gpu, work: &Work, tx: &Results, size: u32) -> Result<()> {
+fn gpu_worker(gpu: &Gpu, work: &Work, tx: &Results) -> Result<()> {
+    let mut ready = None;
     let stream = gpu.stream();
     let mut pending = std::collections::VecDeque::with_capacity(GPU_IN_FLIGHT);
     loop {
-        while pending.len() < GPU_IN_FLIGHT {
-            let Some((batch, floor)) = work.take(size, pending.is_empty()) else {
-                break;
-            };
-            pending.push_back((batch, stream.submit(batch, floor)?));
+        while let Some((batch, floor, load)) = work.gpu(pending.len(), ready) {
+            pending.push_back((
+                batch,
+                (load < 100).then(Instant::now),
+                load,
+                stream.submit(batch, floor)?,
+            ));
         }
-        let Some((batch, cmd)) = pending.pop_front() else {
+        let Some((batch, start, load, cmd)) = pending.pop_front() else {
             break;
         };
         let candidate = cmd.wait()?;
+        ready = next_dispatch(start, load);
         if tx
             .send(Ok(Completion {
                 batch,

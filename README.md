@@ -70,16 +70,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### CREATE2 prefix search
 
-Each miner searched for the same CREATE2 prefix `deadbeefcafebabe` on an Apple M1 Pro (10 CPU cores, 16 GPU cores). Rates are medians of three trials in **MH/s** after a 10-second warmup. The 30 s reading covers seconds 20–30. The 60 s reading averages the entire trial.
+Each miner searched for the same CREATE2 prefix `deadbeefcafebabe` on an Apple M1 Pro (10 CPU cores, 16 GPU cores).
 
-| Miner | CPU 30 s | CPU 60 s | Metal 30 s | Metal 60 s | CPU + Metal 30 s | CPU + Metal 60 s |
+| Miner | CPU | Δ Halite | Metal | Δ Halite | CPU + Metal | Δ Halite |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Halite | 147.50 | 147.51 | 319.89 | 319.99 | 435.51 | 435.88 |
-| Saltmill | 103.23 | 103.03 | 246.74 | 247.40 | 344.88 | 344.44 |
-| Vanity | 30.65 | 30.41 | 139.28 | 140.57 | — | — |
-| 1miner | 89.24 | 88.09 | 196.90 | 197.57 | — | — |
+| **Halite** | **147.51** | — | **319.99** | — | **435.88** | — |
+| Saltmill | 103.03 | +43.2% | 247.40 | +29.3% | 344.44 | +26.5% |
+| Vanity | 30.41 | +385.1% | 140.57 | +127.6% | — | — |
+| 1miner | 88.09 | +67.5% | 197.57 | +62.0% | — | — |
 
-Vanity and 1miner run CPU and GPU searches separately. On OpenCL, 1miner reached 199.39 MH/s at 30 s and averaged 199.48 MH/s over 60 s.
+Throughput in **MH/s**, measured as the median of three 60-second trials after a 10-second warmup. Δ Halite indicates how much faster Halite is than each miner on the same backend.
+
+Vanity and 1miner run CPU and GPU searches separately. On OpenCL, 1miner averaged 199.48 MH/s.
 
 With ten CPU workers, combined throughput over 60 seconds was 36.2% higher than Metal alone for Halite and 39.2% higher for Saltmill.
 
@@ -98,7 +100,7 @@ halite --help
 halite --benchmark --backend both --seconds 30
 ```
 
-The default CREATE2 benchmark uses one byte of demo init code (`0x00`), a zero salt prefix and counter 0 unless overridden. It searches real salts and keeps going after a match. The default duration is 15 seconds if you give no limit. Timing excludes pipeline compilation and includes finishing submitted batches.
+The default CREATE2 benchmark uses one byte of demo init code (`0x00`), a zero salt prefix and counter 0 unless overridden. It searches real salts and keeps going after a match. The default duration is 15 seconds if you give no limit, or 300 seconds with optimisation enabled. Timing excludes pipeline compilation and includes finishing submitted batches.
 
 Try a reproducible search with sample bytecode.
 
@@ -300,6 +302,8 @@ In ranked searches, the curve resets after each improvement unless you set a fix
 | r | Switch between odds and the last 32 ranked records plotted by session time and logarithmic rarity |
 | s | Copy best salt on macOS |
 | a | Copy best address on macOS |
+| o / Shift-O | Show the optimiser panel / start or lock tuning during a live run |
+| l / x | Lock the best settings / restart tuning from defaults while keeping explicit limits |
 | q, Esc or Ctrl-C | Finish submitted work and print a summary |
 
 Use `--no-tui` for text progress or `--json` for one final JSON object on stdout. In JSON, `best` is null if no match was found. Read `best.salt` as a hex string to preserve all 32 bytes. Add `--output records.jsonl` to append each verified improvement. The log and checkpoint must be different files.
@@ -312,6 +316,28 @@ halite --resume demo.json --seconds 60 --output demo.jsonl
 Use a fresh filename for `--checkpoint`. The checkpoint saves the deployment method, factory salt rule, salt prefix, search mode, next safe counter and best result. Halite updates it on improvements, roughly every 10 seconds, and at clean exit. Existing CREATE2 checkpoints remain compatible. A crash may repeat a little work. Resuming starts fresh session counters. Ranked searches keep the best result. Match searches continue looking for another hit. Pass new time, attempt, stop and output options when resuming.
 
 The miner searches a 24-byte prefix followed by an unsigned big-endian 64-bit counter. Outside CreateX, ordinary runs randomize the prefix. Set `--start 0` for reproducibility or `--start 0x10000` to begin at another counter. An explicit start zeros unspecified bytes while preserving any CreateX guard. Set `--salt-prefix` to fix the first 0–24 raw bytes and zero any remaining free bytes. The two backends share one allocator and receive distinct ranges.
+
+## Adaptive optimisation
+
+Add `--optimise` (alias `--optimize`) to a search or benchmark to tune combined throughput while mining. The default remains fixed. Every trial uses the same allocator, search criteria, checkpoint and stopping limits. Short searches may finish before the first comparison.
+
+```sh
+halite --benchmark --optimise --backend both --seconds 300
+halite --benchmark --optimise-once --max-threads 8 --no-tui
+halite --init-code 0x00 --most-zeros --optimise --optimise-profile background
+```
+
+After 10 seconds of warmup, Halite measures a 15-second baseline. It tries a nearby configuration and then remeasures the previous one. Each change gets 2 seconds to settle before the next 15-second sample. A candidate must beat **both** surrounding measurements by more than 1%. The first decision takes about a minute. Pausing discards interrupted comparisons.
+
+Halite adjusts active CPU workers, CPU batches (16K–256K), Metal batches (256K–8M), queue depth (1–8) and CPU/GPU duty cycles in 10 percentage point steps. The automatic load search stops at 25% or higher. A lower explicit cap stays fixed. A paced GPU uses one command at a time so it can idle between submissions. Device load percentages describe timing targets. Activity Monitor may show different utilisation.
+
+- `--optimise-once` locks the best settings after a sweep without improvement. Mining continues until the normal stop condition. A time limit can end a sweep early.
+- `--optimise` probes again roughly every three minutes after settling. Two consecutive samples more than 5% below the reference rate restart exploration.
+- `--threads` and `--gpu-batch` pin those values. Use `--max-threads` instead of `--threads` for an adjustable pool with a ceiling.
+- `--optimise-profile` sets CPU/GPU ceilings of 100/100% for `performance`, 85/90% for `balanced`, or 50/50% for `background`. Override either with `--max-cpu-load` or `--max-gpu-load` (1–100). These limits also work with fixed settings.
+- `--optimise-reset` clears the matching cache entry and starts tuning. On clean exit after a completed comparison, Halite saves the best settings under `~/Library/Application Support/Halite/tuning/` on macOS. Entries are keyed by version, hardware, initial power source when available, workload, backend and limits. A new run measures the saved configuration afresh.
+
+Press **o** for the panel and **Shift-O** to enable tuning during a run. Headless progress goes to stderr. With `--json`, the final `optimiser` object includes current and best settings, trial counts and rates in salts per second. The top-level `cpu_threads` is the pool size. Compare whole-run `salts_per_second` over repeated runs, since probing costs time and a local improvement may not improve the overall average.
 
 ## Performance and testing
 

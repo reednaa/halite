@@ -114,12 +114,33 @@ pub struct Cli {
     #[arg(long, value_enum, default_value = "auto", help_heading = "Performance")]
     pub backend: Mode,
     /// Number of CPU workers. 0 uses all logical cores.
-    #[arg(short = 'j', long, default_value_t = 0, help_heading = "Performance")]
-    pub threads: usize,
+    #[arg(short = 'j', long, help_heading = "Performance")]
+    pub threads: Option<usize>,
+    /// Continuously tune workers and Metal dispatches during the search.
+    #[arg(long,visible_alias="optimize",help_heading="Performance",conflicts_with_all=["mock","salt","optimise_once"])]
+    pub optimise: bool,
+    /// Stop tuning after a full sweep without improvement.
+    #[arg(long,alias="optimize-once",help_heading="Performance",conflicts_with_all=["mock","salt"])]
+    pub optimise_once: bool,
+    /// Discard saved settings for this workload and start tuning.
+    #[arg(long,help_heading="Performance",conflicts_with_all=["mock","salt"])]
+    pub optimise_reset: bool,
+    /// Duty-cycle preset. Individual load flags override it.
+    #[arg(long,value_enum,default_value="performance",help_heading="Performance",conflicts_with_all=["mock","salt"])]
+    pub optimise_profile: super::tuning::Profile,
+    /// Cap the automatically sized CPU pool.
+    #[arg(long,value_parser=clap::value_parser!(u16).range(1..=256),help_heading="Performance",conflicts_with_all=["threads","mock","salt"])]
+    pub max_threads: Option<u16>,
+    /// CPU duty cycle per worker (percent).
+    #[arg(long,value_parser=clap::value_parser!(u8).range(1..=100),help_heading="Performance",conflicts_with_all=["mock","salt"])]
+    pub max_cpu_load: Option<u8>,
+    /// Metal duty cycle (percent). Below 100 uses one outstanding command.
+    #[arg(long,value_parser=clap::value_parser!(u8).range(1..=100),help_heading="Performance",conflicts_with_all=["mock","salt"])]
+    pub max_gpu_load: Option<u8>,
     /// Maximum salts per Metal dispatch.
-    #[arg(long, default_value_t = Settings::default().gpu_batch, help_heading = "Performance")]
-    pub gpu_batch: u32,
-    /// Measure real search throughput and continue after matches (default 15s).
+    #[arg(long, help_heading = "Performance")]
+    pub gpu_batch: Option<u32>,
+    /// Measure throughput past matches (default 15s, 300s with optimisation).
     #[arg(long,visible_alias="bench",help_heading="Performance",conflicts_with_all=["resume","checkpoint"])]
     pub benchmark: bool,
 
@@ -338,6 +359,9 @@ pub fn fixed<const N: usize>(name: &str, s: &str) -> Result<[u8; N]> {
 }
 
 impl Cli {
+    pub fn optimising(&self) -> bool {
+        self.optimise || self.optimise_once || self.optimise_reset
+    }
     pub fn settings(&self) -> Settings {
         let backend = match self.backend {
             Mode::Auto => Backend::Auto,
@@ -347,8 +371,14 @@ impl Cli {
         };
         Settings {
             backend,
-            threads: self.threads,
-            gpu_batch: self.gpu_batch,
+            threads: self.threads.unwrap_or_else(|| {
+                self.max_threads.map_or(0, |n| {
+                    std::thread::available_parallelism()
+                        .map_or(1, usize::from)
+                        .min(n.into())
+                })
+            }),
+            gpu_batch: self.gpu_batch.unwrap_or(Settings::default().gpu_batch),
         }
     }
 
@@ -437,7 +467,9 @@ impl Cli {
             start: self.start.unwrap_or(0),
             attempts: self.attempts,
             duration: self.seconds.or_else(|| {
-                (self.benchmark && self.attempts.is_none()).then_some(Duration::from_secs(15))
+                (self.benchmark && self.attempts.is_none()).then_some(Duration::from_secs(
+                    if self.optimising() { 300 } else { 15 },
+                ))
             }),
             stop_zeros: self.stop_zeros,
             benchmark: self.benchmark,

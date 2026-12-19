@@ -493,3 +493,48 @@ fn factory_resume_restores_the_same_search() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[test]
+fn optimiser_preserves_ranges_and_json() {
+    let args = [
+        "--benchmark",
+        "--attempts",
+        "131073",
+        "--start",
+        "4294967293",
+    ];
+    let fixed = json(&args);
+    assert!(fixed.get("optimiser").is_none());
+    for flag in ["--optimise", "--optimize", "--optimise-once"] {
+        let tuned = json(
+            &[
+                &args[..],
+                &[
+                    flag,
+                    "--optimise-profile",
+                    "background",
+                    "--max-gpu-load",
+                    "80",
+                ],
+            ]
+            .concat(),
+        );
+        for field in ["attempts", "next_counter", "best", "reason"] {
+            assert_eq!(fixed[field], tuned[field]);
+        }
+        assert_eq!(tuned["optimiser"]["current"]["workers"], 1);
+        assert_eq!(tuned["optimiser"]["current"]["depth"], 1);
+    }
+    for args in [
+        ["--max-threads", "4"],
+        ["--max-cpu-load", "0"],
+        ["--max-gpu-load", "101"],
+        ["--optimise", "--optimise-once"],
+    ] {
+        assert!(
+            !run(&[&["--benchmark", "--attempts", "1"][..], &args].concat())
+                .status
+                .success()
+        );
+    }
+}

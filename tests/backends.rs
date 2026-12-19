@@ -467,3 +467,68 @@ fn varied_metal_and_hybrid() {
     varied_searches(Backend::Gpu);
     varied_searches(Backend::Both);
 }
+
+fn adaptive_range(backend: Backend) {
+    use halite::engine::optimise::{Command, Options};
+    let miner = Miner::new(
+        job(),
+        Goal::default(),
+        Settings {
+            backend,
+            threads: 3,
+            gpu_batch: 1 << 19,
+        },
+    )
+    .unwrap();
+    let limits = Limits {
+        start: u32::MAX as u64 - 9,
+        attempts: Some(4_194_311),
+        benchmark: true,
+        ..Default::default()
+    };
+    let fixed = miner.run(limits, |_, _| Ok(Action::Continue)).unwrap();
+    let mut changed = false;
+    let mut applied = false;
+    let result = miner
+        .run_adaptive(limits, Options::default(), |_, p, s| {
+            assert!(p.next >= limits.start as u128 && p.next <= limits.start as u128 + p.total());
+            if !changed {
+                let mut seed = s.current;
+                seed.workers = 1;
+                seed.cpu_batch = 1 << 14;
+                seed.cpu_load = 75;
+                if backend == Backend::Both {
+                    seed.gpu_batch = 1 << 18;
+                    seed.depth = 1;
+                    seed.gpu_load = 65;
+                }
+                changed = true;
+                return Ok((
+                    Action::Continue,
+                    Command::Start {
+                        once: false,
+                        seed: Some(seed),
+                    },
+                ));
+            }
+            applied |= s.current.workers == 1;
+            Ok((Action::Continue, Command::Continue))
+        })
+        .unwrap();
+    assert!(applied);
+    assert_eq!(result.next, fixed.next);
+    assert_eq!(result.total(), fixed.total());
+    assert_eq!(result.best.unwrap().counter, fixed.best.unwrap().counter);
+}
+
+#[test]
+fn adaptive_cpu_range() {
+    adaptive_range(Backend::Cpu)
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "requires a visible Metal device"]
+fn adaptive_hybrid_range() {
+    adaptive_range(Backend::Both)
+}
